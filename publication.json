@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-07-20T17:11:07.068196+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-11-28T15:30:55.104522+00:00",
+    "coverArtUpdatedAt": "2026-12-01T18:54:26.189056+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-11-28T15:30:55.088552+00:00",
+      "deployedAt": "2026-12-01T18:54:24.910549+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.53.0",
+      "engineVersion": "1.55.0",
       "deployWarning": null
     },
     "description": "Play correspondence chess against other players or practice against an AI in a quiet club setting.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-11-28T15:30:55.486Z",
-  "sourceCommit": "9ad5a6a19410a3b30441fd98dfc03892dbd581d8",
-  "bytesReceived": 2884287,
-  "archiveSha256": "7d2d4386153219eccbcc5531aa652558d1005f67c55c6439b9f3421b56e3bc86",
+  "publishedAt": "2026-12-01T18:54:26.346Z",
+  "sourceCommit": "7ce54045c69fabdb450f39dd9f74ee53d6638ecd",
+  "bytesReceived": 2884690,
+  "archiveSha256": "60d3c64355840f2cae3d8d9a7ca2bf2c3e7c158d5ae20a5017c55ae5cd9b4231",
   "indexSha256": "7c0ded11ecadb517d890ea511c16258cb1746737c8e8059e4619306b175ac406",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2884287,
+    "bytesReceived": 2884690,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.53.0",
+    "engineVersion": "1.55.0",
     "deployWarning": null
   },
   "liveVerification": {
