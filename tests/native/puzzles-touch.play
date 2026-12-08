@@ -1,0 +1,68 @@
+# viewport 390x844
+until 300 Take a seat
+frames 18
+touch =Puzzles
+until 120 Rated puzzles
+save puzzle-menu
+frames 18
+touch =Rated puzzles
+until 120 Find the mate in 1.
+save rated-opening
+touch 38 462
+touch 38 148
+until 120 Puzzle solved!
+expect Rating change: +16
+expect Puzzle rating: 1216
+save rated-solved
+frames 18
+touch =Modes
+until 120 Puzzle Rush
+frames 18
+touch =Puzzle Rush
+until 120 Misses: 0/3
+save rush-start
+touch 38 462
+touch 38 148
+until 120 Solved: 1
+save rush-scored
+until 120 black to move
+frames 18
+touch =Skip puzzle
+until 120 Misses: 1/3
+frames 45
+frames 18
+touch =Skip puzzle
+until 120 Misses: 2/3
+frames 45
+frames 18
+touch =Skip puzzle
+until 120 Run complete. Solved: 1
+save rush-finished
+frames 18
+touch =Modes
+until 120 Puzzle Storm
+frames 18
+touch =Puzzle Storm
+until 120 Find the mate in 1.
+frames 18
+touch =Skip puzzle
+until 120 2:55
+save storm-penalty
+frames 18
+touch =Modes
+until 120 Puzzle Streak
+frames 18
+touch =Puzzle Streak
+until 120 Misses: 0/1
+frames 18
+touch =Skip puzzle
+until 120 Run complete. Solved: 0
+save streak-one-miss
+frames 18
+touch =Modes
+until 120 Puzzle Racer
+frames 18
+touch =Puzzle Racer
+until 120 1:30
+expect Set your first race time.
+save racer-start

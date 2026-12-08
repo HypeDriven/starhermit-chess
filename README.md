@@ -1,4 +1,4 @@
-# StarHermit Chess — multiplayer correspondence chess on Starhermit
+# StarHermit Chess — live and correspondence chess
 
 **[▶ Play Chess on StarHermit](https://dashboard.starhermit.com/play/83fd04b1-3cbe-4b09-a251-3733ad4b9d94)**
 
@@ -38,8 +38,8 @@ client, whichever the player launched it from. To publish a change:
   `server`, the `engine.*` keys and the `control.*` / `engine.gamepad.*`
   bindings. There is **no slug key**: the platform assigns the game a uid.
 - `server.js` — the single authoritative game script (chess rules incl.
-  castling/en passant/promotion/mate/stalemate/repetition/50-move, 24 h move
-  clock, elo, color assignment, replays). The client loads the same file for
+  castling/en passant/promotion/mate/stalemate/repetition/50-move, live and
+  Daily clocks, Elo, color assignment, replays). The client loads the same file for
   move highlighting and runs it locally as the offline opponent.
 - `native/` — the client (TypeScript on the engine's host API, no build step):
   club (matchmaking, up to 20 concurrent games, invites, ratings, recent
@@ -60,11 +60,29 @@ client, whichever the player launched it from. To publish a change:
   tracked server-side from game results only. The server AI, **hal**, has the
   same persistent Elo and record as every human player.
 - Colors: random on a pair's first game, then strictly alternating.
-- 24 h per move. Timing out loses — unless **no move was ever made** in the
-  game, which scores as a draw.
+- Daily tables allow 12 hours, 24 hours, or 3 days per move. While waiting, plan a reply that the referee plays only if the opponent makes the selected move.
+- Live clocks are Bullet (1+0), Blitz (3+2), Rapid (10+5), and Classical (30+0). Timing out loses. An unplayed Daily game that reaches its deadline is drawn.
 - Up to 20 concurrent games per player (platform-enforced).
 - Chat works between any two matched players; voice chat is opt-in and starts
   disabled for every new game.
+- **Chess960** uses the same shuffled back rank for both sides. To castle,
+  select the king and then its highlighted rook. Offline practice keeps the
+  original position when resumed.
+- **Puzzles** includes rated positions and Rush, Storm, Streak, and Racer.
+  Puzzle rating and personal race records are saved on the device.
+- **Endgame drills**, under Puzzles, use offline queen, rook, and pawn
+  tablebases to report whether a move preserves a win or holds a draw.
+- **Practice opponents** offers attacking, positional, and defensive bots.
+- **Open PGN** loads the main line from a file or pasted text. From replay you
+  can save or copy the PGN, review both sides' moves, and retry mistakes. Review
+  uses the bundled chess evaluator.
+- **Studies** stores chapters on this device. Import a PGN or play out a line,
+  add arrows to individual positions, and export the chapter for another player.
+- **Opening explorer** compares continuations in historic championship games
+  and your own archive. **Insights** shows outcomes by opening, color, and time
+  control from available account replays and finished practice games.
+- **Chess events** offers three-round Swiss, 12-minute Arena, and simultaneous
+  exhibitions in private rooms. The same formats can be played with bots.
 
 ## Local development
 

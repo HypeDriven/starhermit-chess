@@ -4,14 +4,20 @@ import { frame } from "starhermit:engine";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
 import { player, profile, type PlatformError } from "starhermit:platform";
-import { PALETTE } from "./board.js";
+import { PALETTE, resetBoardAnim } from "./board.js";
 import { T } from "./i18n.js";
+import type { PgnGame } from "./pgn.js";
+import type { PracticeBot } from "./bots.js";
 
 export interface Screen {
   /** Once a frame: lay out widgets and draw. */
   update(): void;
   /** A press on the window (pointer or touch) not taken by a widget. */
   press?(x: number, y: number): void;
+  /** Pointer or touch moved while dragging from a board press. */
+  drag?(x: number, y: number): void;
+  /** Pointer or touch released after a board press. */
+  release?(x: number, y: number): void;
   /** A press (pointer or touch) on a widget. */
   widgetPress?(): void;
   /** One of the manifest's actions was pressed. */
@@ -24,6 +30,7 @@ export interface Screen {
 let current: Screen | null = null;
 export function show(next: Screen): void {
   current?.dispose?.();
+  resetBoardAnim();
   current = next;
 }
 export function screen(): Screen | null { return current; }
@@ -34,8 +41,13 @@ export const nav = {
   /** A platform session. */
   table(_sessionId: string): void { /* set by main.ts */ },
   /** Offline practice against hal: a new game, or the one kept on the device. */
-  practice(_resume: boolean): void { /* set by main.ts */ },
-  replay(_sessionId: string): void { /* set by main.ts */ },
+  practice(_resume: boolean, _start960?: number, _bot?: PracticeBot): void { /* set by main.ts */ },
+  puzzles(): void { /* set by main.ts */ },
+  events(_sessionId?: string, _archived?: boolean): void { /* set by main.ts */ },
+  endgames(): void { /* set by main.ts */ },
+  study(): void { /* set by main.ts */ },
+  analytics(_page: "explorer" | "insights"): void { /* set by main.ts */ },
+  replay(_source: string | PgnGame): void { /* set by main.ts */ },
 };
 
 // -- Toasts -------------------------------------------------------------------
@@ -119,12 +131,15 @@ export function splitLayout(): { board: { x: number; y: number; width: number; h
   const w = width - safeArea.left - safeArea.right - pad * 2;
   const h = height - safeArea.top - TOP_BAR * scale - safeArea.bottom - pad * 2;
   if (w >= h * 1.25) {
-    const side = Math.max(300 * scale, Math.min(w * 0.42, 460 * scale));
-    const size = Math.min(h - 120 * scale, w - side - pad);
+    const gap = pad * 1.5;
+    const side = Math.max(320 * scale, Math.min(w * 0.38, 440 * scale));
+    const size = Math.min(h - 120 * scale, w - side - gap);
+    const total = size + gap + side;
+    const bx = x0 + Math.max(0, (w - total) / 2);
     const by = y0 + 56 * scale;
     return {
-      board: { x: x0, y: by, width: size, height: size },
-      side: { x: x0 + size + pad * 1.5, y: y0, width: w - size - pad * 1.5, height: h },
+      board: { x: bx, y: by, width: size, height: size },
+      side: { x: bx + size + gap, y: y0, width: side, height: h },
     };
   }
   const size = Math.min(w, h * 0.58);

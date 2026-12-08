@@ -5,22 +5,32 @@ import { withLanguageRender as __l10nRender } from "./l10n/menu.js";
 // browsers on the engine's web runtime; both speak to the same server.js.
 import { frame, onRender, onStart, onUpdate } from "starhermit:engine";
 import { Color, PerspectiveCamera, renderer, scene } from "starhermit:scene";
-import { onAction, onKey, onPointerButton, onTouch } from "starhermit:input";
+import { onAction, onKey, onPointerButton, onPointerMove, onTouch } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { launchContext, onPlayerChange, onSessionEnded, player, sessions } from "starhermit:platform";
 import { PALETTE } from "./board.js";
+import { AnalyticsScreen } from "./analytics.js";
 import { ClubScreen } from "./club.js";
+import { ChessEventScreen } from "./events.js";
+import { EndgameScreen } from "./endgames.js";
 import { T } from "./i18n.js";
+import { PuzzleScreen } from "./puzzles.js";
 import { ReplayScreen } from "./replay.js";
 import { loadSfx } from "./sfx.js";
 import { drawToasts, nav, screen, show, toast } from "./shell.js";
 import { setTheme } from "./style.js";
 import { updateStarfield } from "./starfield.js";
+import { StudyScreen } from "./study.js";
 import { TableScreen } from "./table.js";
 
 nav.club = () => show(new ClubScreen());
 nav.table = (sessionId) => show(new TableScreen(sessionId));
-nav.practice = (resume) => show(new TableScreen(null, resume));
+nav.practice = (resume, start960, bot) => show(new TableScreen(null, resume, start960, bot));
+nav.puzzles = () => show(new PuzzleScreen());
+nav.events = (sessionId, archived) => show(new ChessEventScreen(sessionId, archived));
+nav.endgames = () => show(new EndgameScreen());
+nav.study = () => show(new StudyScreen());
+nav.analytics = (page) => show(new AnalyticsScreen(page));
 nav.replay = (sessionId) => show(new ReplayScreen(sessionId));
 
 // The club's backdrop (starfield.ts) is the only 3D: pieces up to 70 units away.
@@ -50,17 +60,38 @@ onSessionEnded((reason) => {
 // widget tells the screen too, so the board gives the keyboard back. Touch and the
 // mouse can both report one tap, so a pointer press right after a touch is skipped.
 let lastTouch = -1;
+let touchDragging = false;
+let pointerDragging = false;
 onTouch((e) => {
-  if (e.phase !== "start" || !e.primary) return;
-  if (ui.pointerOver()) { screen()?.widgetPress?.(); return; }
-  lastTouch = performance.now();
-  screen()?.press?.(e.x, e.y);
+  if (!e.primary) return;
+  if (e.phase === "start") {
+    if (ui.pointerOver()) { screen()?.widgetPress?.(); return; }
+    lastTouch = performance.now();
+    touchDragging = true;
+    screen()?.press?.(e.x, e.y);
+  } else if (e.phase === "move") {
+    if (touchDragging) screen()?.drag?.(e.x, e.y);
+  } else {
+    if (touchDragging) {
+      touchDragging = false;
+      screen()?.release?.(e.x, e.y);
+    }
+  }
 });
 onPointerButton((e) => {
-  if (!e.pressed || e.button !== 0) return;
-  if (ui.pointerOver()) { screen()?.widgetPress?.(); return; }
-  if (performance.now() - lastTouch < 600) return;
-  screen()?.press?.(e.x, e.y);
+  if (e.button !== 0) return;
+  if (e.pressed) {
+    if (ui.pointerOver()) { screen()?.widgetPress?.(); return; }
+    if (performance.now() - lastTouch < 600) return;
+    pointerDragging = true;
+    screen()?.press?.(e.x, e.y);
+  } else if (pointerDragging) {
+    pointerDragging = false;
+    screen()?.release?.(e.x, e.y);
+  }
+});
+onPointerMove((x, y) => {
+  if (pointerDragging) screen()?.drag?.(x, y);
 });
 onAction((e) => { if (e.pressed) screen()?.action?.(e.action); });
 onKey((e) => { if (e.pressed && !e.repeat) screen()?.key?.(e.code); });

@@ -4,8 +4,9 @@
   "type": "module",
   "scripts": {
     "test": "npm run test:rules && npm run test:native",
-    "test:rules": "node tests/rules.mjs",
+    "test:rules": "node tests/rules.mjs && node --test tests/*.test.mjs tests/time-controls.mjs",
     "test:native": "node tests/native.mjs",
+    "test:browser": "node tests/browser-play.mjs",
     "package": "node tools/package-web.mjs"
   }
 }

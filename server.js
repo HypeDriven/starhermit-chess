@@ -54,7 +54,19 @@
 // ---------------------------------------------------------------------------
 // Tunables
 // ---------------------------------------------------------------------------
-var MOVE_TIMEOUT_MS = 24 * 60 * 60 * 1000; // 24h per move, else you lose
+var HOUR_MS = 60 * 60 * 1000;
+var TIME_CONTROLS = {
+  default: { moveMs: 24 * HOUR_MS },
+  daily12: { moveMs: 12 * HOUR_MS },
+  daily3: { moveMs: 72 * HOUR_MS },
+  bullet: { bankMs: 60 * 1000, incrementMs: 0 },
+  blitz: { bankMs: 3 * 60 * 1000, incrementMs: 2 * 1000 },
+  rapid: { bankMs: 10 * 60 * 1000, incrementMs: 5 * 1000 },
+  classical: { bankMs: 30 * 60 * 1000, incrementMs: 0 },
+  chess960: { moveMs: 24 * HOUR_MS },
+};
+var MOVE_TIMEOUT_MS = TIME_CONTROLS.default.moveMs;
+var CONDITIONAL_LIMIT = 8;
 var ELO_K = 32;
 var ELO_START = 1200;
 var HISTORY_KEEP = 30;          // recent finished games kept per player (replays)
@@ -86,7 +98,31 @@ function parseSquare(s) {
   return (f < 0 || r < 0) ? -1 : sq(f, r);
 }
 
-function newGameState() {
+// Scharnagl numbering: bishops on opposite colors, then queen, then one of
+// ten knight pairs. The remaining three squares hold rook, king, rook.
+function chess960Rank(index) {
+  var rank = ['.', '.', '.', '.', '.', '.', '.', '.'];
+  rank[(index % 4) * 2 + 1] = 'B';
+  index = Math.floor(index / 4);
+  rank[(index % 4) * 2] = 'B';
+  index = Math.floor(index / 4);
+  var free = rank.map(function (piece, file) { return piece === '.' ? file : -1; }).filter(function (file) { return file >= 0; });
+  rank[free.splice(index % 6, 1)[0]] = 'Q';
+  var pair = Math.floor(index / 6);
+  var left = 0;
+  while (pair >= 4 - left) { pair -= 4 - left; left++; }
+  var right = left + pair + 1;
+  rank[free[right]] = rank[free[left]] = 'N';
+  free.splice(right, 1);
+  free.splice(left, 1);
+  rank[free[0]] = rank[free[2]] = 'R';
+  rank[free[1]] = 'K';
+  return rank.join('');
+}
+
+function validStart960(index) { return Number.isInteger(index) && index >= 0 && index < 960; }
+
+function newGameState(start960) {
   var g = {
     board: START_BOARD,
     turn: 'white',
@@ -99,6 +135,14 @@ function newGameState() {
     positionCounts: {},    // repetition detection: key -> count
     status: 'active',      // active | finished
   };
+  if (validStart960(start960)) {
+    var rank = chess960Rank(start960);
+    var queenRook = rank.indexOf('R'), kingRook = rank.lastIndexOf('R');
+    g.board = rank + START_BOARD.slice(8, 56) + rank.toLowerCase();
+    g.start960 = start960;
+    g.variant = 'chess960';
+    g.castlingRooks = { K: kingRook, Q: queenRook, k: kingRook + 56, q: queenRook + 56 };
+  }
   // The opening position is an occurrence like any other: without it, a line
   // that shuffles back to the start would need a fourth visit to draw.
   g.positionCounts[positionKey(g)] = 1;
@@ -172,6 +216,43 @@ function inCheck(board, color) {
   return ki >= 0 && isAttacked(board, ki, color === 'white' ? 'black' : 'white');
 }
 
+var STANDARD_ROOKS = { K: 7, Q: 0, k: 63, q: 56 };
+
+function rookForCastling(g, color, side) {
+  var key = color === 'white' ? side : side.toLowerCase();
+  return (g.castlingRooks || STANDARD_ROOKS)[key];
+}
+
+function clearCastlePath(board, from, to) {
+  for (var i = Math.min(from, to); i <= Math.max(from, to); i++) if (board[i] !== '.') return false;
+  return true;
+}
+
+function castleMove(g, from, color, side) {
+  var home = color === 'white' ? 0 : 7;
+  var variant = g.variant === 'chess960';
+  if (rankOf(from) !== home || (!variant && fileOf(from) !== 4)) return null;
+  if (!g.castling[color === 'white' ? side : side.toLowerCase()]) return null;
+  var rookFrom = rookForCastling(g, color, side), rook = color === 'white' ? 'R' : 'r';
+  if (rankOf(rookFrom) !== home || g.board[rookFrom] !== rook || (side === 'K' ? rookFrom <= from : rookFrom >= from)) return null;
+  var kingTo = sq(side === 'K' ? 6 : 2, home), rookTo = sq(side === 'K' ? 5 : 3, home);
+  var noKing = boardSet(g.board, from, '.');
+  var clear = boardSet(noKing, rookFrom, '.');
+  if (!clearCastlePath(clear, from, kingTo) || !clearCastlePath(clear, rookFrom, rookTo)) return null;
+
+  // Test the starting and transit squares with the king lifted. The final
+  // position is checked with the rook deployed, including rook-only castling.
+  var enemy = color === 'white' ? 'black' : 'white';
+  if (isAttacked(noKing, from, enemy)) return null;
+  var step = kingTo > from ? 1 : -1;
+  for (var i = from + step; from !== kingTo && i !== kingTo; i += step) if (isAttacked(noKing, i, enemy)) return null;
+  if (isAttacked(boardSet(clear, rookTo, rook), kingTo, enemy)) return null;
+
+  // King-to-rook coordinates disambiguate an adjacent king move and represent
+  // a castle in which the king already stands on its final square.
+  return { from: from, to: variant ? rookFrom : kingTo, isCastle: side, castleKingTo: kingTo };
+}
+
 // --- pseudo-legal move generation -------------------------------------------
 
 // Returns [{from,to,promo?,isEp?,isCastle?,is2?}] without self-check filtering.
@@ -228,19 +309,10 @@ function pseudoMovesFrom(g, from) {
   else if (up === 'q') slide(ROOK_DIRS.concat(BISHOP_DIRS));
   else if (up === 'k') {
     for (k = 0; k < 8; k++) { d = KING_DELTAS[k]; tryStep(f + d[0], r + d[1]); }
-    // castling: king and rook unmoved, path empty, king not through check
-    var enemy = color === 'white' ? 'black' : 'white';
-    var home = color === 'white' ? 0 : 7;
-    if (r === home && f === 4 && !isAttacked(board, from, enemy)) {
-      var ksRight = color === 'white' ? g.castling.K : g.castling.k;
-      var qsRight = color === 'white' ? g.castling.Q : g.castling.q;
-      if (ksRight && board[sq(5, home)] === '.' && board[sq(6, home)] === '.' &&
-          !isAttacked(board, sq(5, home), enemy) && !isAttacked(board, sq(6, home), enemy))
-        push(sq(6, home), { isCastle: 'K' });
-      if (qsRight && board[sq(3, home)] === '.' && board[sq(2, home)] === '.' && board[sq(1, home)] === '.' &&
-          !isAttacked(board, sq(3, home), enemy) && !isAttacked(board, sq(2, home), enemy))
-        push(sq(2, home), { isCastle: 'Q' });
-    }
+    var kingCastle = castleMove(g, from, color, 'K');
+    var queenCastle = castleMove(g, from, color, 'Q');
+    if (kingCastle) out.push(kingCastle);
+    if (queenCastle) out.push(queenCastle);
   }
   return out;
 }
@@ -254,35 +326,32 @@ function applyMoveToBoard(g, m) {
   var castling = { K: g.castling.K, Q: g.castling.Q, k: g.castling.k, q: g.castling.q };
 
   board = boardSet(board, m.from, '.');
-  // en passant removes the pawn behind the target square
-  if (m.isEp) {
-    var capRank = color === 'white' ? rankOf(m.to) - 1 : rankOf(m.to) + 1;
-    board = boardSet(board, sq(fileOf(m.to), capRank), '.');
-  }
-  var landing = m.promo
-    ? (color === 'white' ? m.promo.toUpperCase() : m.promo.toLowerCase())
-    : piece;
-  board = boardSet(board, m.to, landing);
-
   if (m.isCastle) {
     var home = color === 'white' ? 0 : 7;
-    if (m.isCastle === 'K') {
-      board = boardSet(board, sq(7, home), '.');
-      board = boardSet(board, sq(5, home), color === 'white' ? 'R' : 'r');
-    } else {
-      board = boardSet(board, sq(0, home), '.');
-      board = boardSet(board, sq(3, home), color === 'white' ? 'R' : 'r');
+    board = boardSet(board, rookForCastling(g, color, m.isCastle), '.');
+    board = boardSet(board, sq(m.isCastle === 'K' ? 5 : 3, home), color === 'white' ? 'R' : 'r');
+    board = boardSet(board, m.castleKingTo, piece);
+  } else {
+    // En passant removes the pawn behind the target square.
+    if (m.isEp) {
+      var capRank = color === 'white' ? rankOf(m.to) - 1 : rankOf(m.to) + 1;
+      board = boardSet(board, sq(fileOf(m.to), capRank), '.');
     }
+    var landing = m.promo
+      ? (color === 'white' ? m.promo.toUpperCase() : m.promo.toLowerCase())
+      : piece;
+    board = boardSet(board, m.to, landing);
   }
   if (m.is2) epSquare = color === 'white' ? m.from + 8 : m.from - 8;
 
   // castling-right bookkeeping
   var pl = piece.toLowerCase();
   if (pl === 'k') { if (color === 'white') { castling.K = castling.Q = false; } else { castling.k = castling.q = false; } }
-  if (m.from === sq(0, 0) || m.to === sq(0, 0)) castling.Q = false;
-  if (m.from === sq(7, 0) || m.to === sq(7, 0)) castling.K = false;
-  if (m.from === sq(0, 7) || m.to === sq(0, 7)) castling.q = false;
-  if (m.from === sq(7, 7) || m.to === sq(7, 7)) castling.k = false;
+  var rooks = g.castlingRooks || STANDARD_ROOKS;
+  if (m.from === rooks.Q || m.to === rooks.Q) castling.Q = false;
+  if (m.from === rooks.K || m.to === rooks.K) castling.K = false;
+  if (m.from === rooks.q || m.to === rooks.q) castling.q = false;
+  if (m.from === rooks.k || m.to === rooks.k) castling.k = false;
 
   return { board: board, epSquare: epSquare, castling: castling };
 }
@@ -323,6 +392,12 @@ function allLegalMoves(g) {
 
 // Position key for threefold repetition (board + turn + castling + ep).
 function positionKey(g) {
+  if (g.castlingRooks) {
+    var rookFiles = ['K', 'Q', 'k', 'q'].map(function (key) {
+      return g.castling[key] ? g.castlingRooks[key] : '-';
+    });
+    return g.board + '|' + g.turn + '|' + rookFiles.join(',') + '|' + g.epSquare;
+  }
   return g.board + '|' + g.turn + '|' +
     (g.castling.K ? 'K' : '') + (g.castling.Q ? 'Q' : '') +
     (g.castling.k ? 'k' : '') + (g.castling.q ? 'q' : '') + '|' + g.epSquare;
@@ -412,7 +487,7 @@ function makeMove(g, req, now) {
   }
 
   var movedPiece = g.board[m.from];
-  var wasCapture = g.board[m.to] !== '.' || !!m.isEp;
+  var wasCapture = !m.isCastle && (g.board[m.to] !== '.' || !!m.isEp);
   var next = applyMoveToBoard(g, m);
   var mover = g.turn;
   var opponent = mover === 'white' ? 'black' : 'white';
@@ -422,6 +497,7 @@ function makeMove(g, req, now) {
   var probe = {
     board: next.board, turn: opponent, castling: next.castling,
     epSquare: next.epSquare, halfmoveClock: 0, fullmove: 1,
+    variant: g.variant, castlingRooks: g.castlingRooks,
   };
   var gaveCheck = inCheck(next.board, opponent);
   var replyMoves = allLegalMoves(probe);
@@ -503,6 +579,26 @@ function rememberColor(doc, oppId, color) {
 function otherId(s, id) { return s.white === id ? s.black : s.white; }
 function colorOf(s, id) { return s.white === id ? 'white' : (s.black === id ? 'black' : null); }
 
+function timeControlKey(key) {
+  return typeof key === 'string' && Object.prototype.hasOwnProperty.call(TIME_CONTROLS, key) ? key : 'default';
+}
+
+function initializeClock(s, key, now) {
+  s.control = timeControlKey(key);
+  var control = TIME_CONTROLS[s.control];
+  if (control.bankMs) s.clock = { white: control.bankMs, black: control.bankMs, since: now };
+  s.deadline = now + (control.bankMs || control.moveMs);
+}
+
+function advanceClock(s, mover, now) {
+  var control = TIME_CONTROLS[timeControlKey(s.control)];
+  if (s.clock) {
+    s.clock[mover] = Math.max(0, s.clock[mover] - Math.max(0, now - s.clock.since)) + control.incrementMs;
+    s.clock.since = now;
+  }
+  s.deadline = now + (s.clock ? s.clock[s.game.turn] : control.moveMs);
+}
+
 // Top-level `summary` is the one platform-readable window into session state
 // (used for the "my games" list: whose move, deadline, move count).
 function syncSummary(s) {
@@ -522,15 +618,19 @@ function publicSessionView(s, ctx) {
     white: s.white, black: s.black,
     ratings: { white: whiteElo, black: blackElo },
     board: s.game.board, turn: s.game.turn,
+    start960: validStart960(s.game.start960) ? s.game.start960 : null,
     // moves is snapshotted: an AI reply can mutate the game inside the same
     // invocation after this view was built for the human's own move message
     moves: s.game.moves.slice(),
     status: s.game.status,
     result: s.result || null,
     deadline: s.deadline,
+    control: timeControlKey(s.control),
+    clock: s.clock ? { white: s.clock.white, black: s.clock.black } : null,
     drawOfferBy: s.drawOfferBy || null,
     ai: s.aiId ? colorOf(s, s.aiId) : null,   // which color the AI plays, if any
-    aiName: s.aiId ? 'hal' : null,
+    aiName: s.aiId ? (PRACTICE_BOTS[s.bot] || PRACTICE_BOTS.hal).name : null,
+    bot: s.bot || null,
   };
 }
 
@@ -589,13 +689,15 @@ function finishGame(ctx, s, kind, reason) {
   else if (kind === 'black') { blackDoc.wins++; whiteDoc.losses++; }
   else { whiteDoc.draws++; blackDoc.draws++; }
 
+  if (s.clock) s.clock[s.game.turn] = Math.max(0, s.deadline - ctx.now);
   s.game.status = 'finished';
+  delete s.conditionals;
   s.result = { kind: kind, reason: reason, at: ctx.now };
 
   var summary = {
     sessionId: ctx.sessionId,
     white: s.white, black: s.black,
-    result: kind, reason: reason, at: ctx.now,
+    result: kind, reason: reason, at: ctx.now, control: timeControlKey(s.control),
     moveCount: s.game.moves.length,
     eloBefore: eloBefore,
     eloAfter: { white: whiteDoc.elo, black: blackDoc.elo },
@@ -639,7 +741,7 @@ function finishGame(ctx, s, kind, reason) {
     // Persisted as the session's result record and surfaced in replay listings —
     // rich enough for a client to show "who won, why, and the rating change".
     result: {
-      kind: kind, reason: reason, at: ctx.now,
+      kind: kind, reason: reason, at: ctx.now, control: timeControlKey(s.control),
       white: s.white, black: s.black,
       moveCount: s.game.moves.length,
       eloBefore: eloBeforeById,
@@ -655,6 +757,118 @@ function finishGame(ctx, s, kind, reason) {
 // move, with tie-breaks derived from the host-supplied random.
 // ---------------------------------------------------------------------------
 var PIECE_VALUE = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+var PRACTICE_BOTS = {
+  hal: { name: 'hal', style: 'greedy' },
+  rook: { name: 'Rook', style: 'attack', depth: 3, nodes: 460 },
+  sage: { name: 'Sage', style: 'position', depth: 3, nodes: 540 },
+  ward: { name: 'Ward', style: 'guard', depth: 3, nodes: 500 },
+};
+
+function positionValue(g, style) {
+  var score = 0;
+  var whiteKing = g.board.indexOf('K'), blackKing = g.board.indexOf('k');
+  for (var i = 0; i < 64; i++) {
+    var piece = g.board[i];
+    if (piece === '.') continue;
+    var white = isWhitePiece(piece), kind = piece.toLowerCase();
+    var rank = white ? rankOf(i) : 7 - rankOf(i);
+    var center = 7 - Math.abs(fileOf(i) - 3.5) - Math.abs(rank - 3.5);
+    var square = kind === 'p' ? rank * 7 + center * 2
+      : (kind === 'n' || kind === 'b') ? center * 8
+      : kind === 'k' && rank === 0 && (fileOf(i) === 6 || fileOf(i) === 2) ? 20 : 0;
+    if (style === 'attack' && kind !== 'k' && kind !== 'p') {
+      var enemyKing = white ? blackKing : whiteKing;
+      square += 4 * (14 - Math.abs(fileOf(i) - fileOf(enemyKing)) - Math.abs(rankOf(i) - rankOf(enemyKing)));
+    } else if (style === 'position' && kind !== 'k') {
+      square += center * 4;
+    } else if (style === 'guard') {
+      var king = white ? whiteKing : blackKing;
+      if (kind === 'p' && Math.abs(fileOf(i) - fileOf(king)) <= 1 && rankOf(i) === rankOf(king) + (white ? 1 : -1)) square += 20;
+      if (kind === 'k' && rank === 0 && (fileOf(i) === 6 || fileOf(i) === 2)) square += 38;
+    }
+    score += (white ? 1 : -1) * (PIECE_VALUE[kind] * 100 + square);
+  }
+  return g.turn === 'white' ? score : -score;
+}
+
+function afterSearchMove(g, move) {
+  var next = applyMoveToBoard(g, move);
+  next.turn = g.turn === 'white' ? 'black' : 'white';
+  next.variant = g.variant;
+  next.castlingRooks = g.castlingRooks;
+  return next;
+}
+
+function movePriority(g, move) {
+  var target = move.isCastle ? '.' : g.board[move.to].toLowerCase();
+  var capture = move.isEp ? 1 : (PIECE_VALUE[target] || 0);
+  return capture * 30 - (capture ? PIECE_VALUE[g.board[move.from].toLowerCase()] : 0)
+    + (move.promo ? PIECE_VALUE[move.promo] * 12 : 0) + (move.isCastle ? 4 : 0);
+}
+
+// Compare the played move with every legal alternative at the deepest fully
+// searched depth. An interrupted iteration leaves the last complete scores.
+function analysePosition(g, requested, maxDepth, nodeLimit, style) {
+  var root = allLegalMoves(g);
+  if (!root.length) return null;
+  var played = requested && root.find(function (m) {
+    return m.from === parseSquare(requested.from) && m.to === parseSquare(requested.to)
+      && (m.promo || null) === (requested.promo || null);
+  });
+  var budget = nodeLimit;
+  function search(state, depth, ply, alpha, beta, principal) {
+    if (--budget < 0) return 0;
+    // Offline opponents must answer within the local authority's fuel limit.
+    // The review path still checks every leaf for exact terminal positions.
+    if (style && depth === 0 && !inCheck(state.board, state.turn)) {
+      return insufficientMaterial(state.board) ? 0 : positionValue(state, style);
+    }
+    var replies = allLegalMoves(state);
+    if (!replies.length) return inCheck(state.board, state.turn) ? -30000 + ply : 0;
+    if (insufficientMaterial(state.board)) return 0;
+    if (depth === 0) return positionValue(state, style);
+    replies.sort(function (a, b) { return movePriority(state, b) - movePriority(state, a); });
+    for (var i = 0; i < replies.length; i++) {
+      var score = -search(afterSearchMove(state, replies[i]), depth - 1, ply + 1, -beta, -alpha);
+      if (budget < 0) return 0;
+      if (score >= beta) return score;
+      if (score > alpha) {
+        alpha = score;
+        if (principal) principal.move = replies[i];
+      }
+    }
+    return alpha;
+  }
+
+  var completed = null, playedReply = null;
+  for (var depth = 1; depth <= maxDepth; depth++) {
+    var scores = [], bestScore = -Infinity;
+    for (var i = 0; i < root.length && budget >= 0; i++) {
+      // Record the reply to the attempted move from the same search that
+      // scored it. The analysis budget stays the same.
+      var principal = root[i] === played ? { move: null } : null;
+      var score = -search(afterSearchMove(g, root[i]), depth - 1, 1, -Infinity, style ? -bestScore : Infinity, principal);
+      scores.push({ move: root[i], score: score, reply: principal && principal.move });
+      bestScore = Math.max(score, bestScore);
+    }
+    if (budget < 0) break;
+    scores.sort(function (a, b) { return b.score - a.score || (style ? 0 : movePriority(g, b.move) - movePriority(g, a.move)); });
+    root = scores.map(function (item) { return item.move; });
+    var actual = played && scores.find(function (item) { return item.move === played; });
+    playedReply = actual ? actual.reply : null;
+    completed = { best: scores[0].move, score: scores[0].score, playedScore: actual ? actual.score : null, depth: depth };
+  }
+  if (completed) {
+    completed.playedReply = null;
+    if (playedReply) {
+      var afterPlayed = afterSearchMove(g, played);
+      var afterReply = afterSearchMove(afterPlayed, playedReply);
+      var check = inCheck(afterReply.board, afterReply.turn);
+      completed.playedReply = sanFor(afterPlayed, playedReply, check, check && !allLegalMoves(afterReply).length);
+    }
+  }
+  return completed;
+}
 
 function greedyPick(g, seed) {
   var moves = allLegalMoves(g);
@@ -666,7 +880,7 @@ function greedyPick(g, seed) {
   for (var i = 0; i < moves.length; i++) {
     var m = moves[i], score = 0;
     var target = g.board[m.to];
-    if (target !== '.') score += PIECE_VALUE[target.toLowerCase()] || 0;
+    if (!m.isCastle && target !== '.') score += PIECE_VALUE[target.toLowerCase()] || 0;
     if (m.isEp) score += 1;
     if (m.promo) score += (PIECE_VALUE[m.promo] || 0) - 1;
     if (score > bestScore) { bestScore = score; best = m; ties = 1; }
@@ -675,10 +889,19 @@ function greedyPick(g, seed) {
   return best;
 }
 
+// The offline client has time to search several plies. The local authority
+// still checks the proposed move, and hosted sessions never use this path.
+function styledPracticeMove(g, key) {
+  var bot = PRACTICE_BOTS[key];
+  if (!bot || !bot.depth) return null;
+  var result = analysePosition(g, null, bot.depth, bot.nodes, bot.style);
+  return result ? result.best : greedyPick(g, 0.5);
+}
+
 // While the AI seat is to move in an active game, play one greedy
 // move: mutates s and appends to `out` exactly like a player's move would.
 function aiReply(ctx, s, out) {
-  if (!s.aiId || s.game.status !== 'active') return;
+  if (!s.aiId || s.bot || s.game.status !== 'active') return;
   var aiColor = colorOf(s, s.aiId);
   if (s.game.turn !== aiColor) return;
   var m = greedyPick(s.game, ctx.random);
@@ -709,6 +932,87 @@ function aiReply(ctx, s, out) {
   }
 }
 
+function conditionalMessage(s, id) {
+  var saved = s.conditionals && s.conditionals[colorOf(s, id)];
+  return {
+    to: [id],
+    data: { type: 'conditionals', ply: s.game.moves.length, lines: saved ? saved.lines.slice() : [] },
+  };
+}
+
+function conditionalMove(request) {
+  if (!request || parseSquare(request.from) < 0 || parseSquare(request.to) < 0) return null;
+  var promo = request.promo == null ? null : request.promo;
+  if (promo !== null && ['q', 'r', 'n', 'b'].indexOf(promo) < 0) return null;
+  return { from: request.from, to: request.to, promo: promo };
+}
+
+function sameMove(a, b) {
+  return a.from === b.from && a.to === b.to && (a.promo || null) === (b.promo || null);
+}
+
+function saveConditional(ctx, s, id, color, data) {
+  if (s.aiId || s.clock || s.game.turn === color || data.ply !== s.game.moves.length)
+    return { ok: false, error: 'Conditional replies are only available while waiting in a Daily game.' };
+  var expect = conditionalMove(data.expect);
+  var reply = conditionalMove(data.reply);
+  if (!expect || !reply) return { ok: false, error: 'Invalid conditional reply.' };
+  var probe = Object.assign({}, s.game, { moves: [], positionCounts: Object.assign({}, s.game.positionCounts) });
+  var imagined = makeMove(probe, expect, ctx.now);
+  if (!imagined.ok || imagined.gameOver || !makeMove(probe, reply, ctx.now).ok)
+    return { ok: false, error: 'Invalid conditional reply.' };
+  s.conditionals = s.conditionals || {};
+  var saved = s.conditionals[color];
+  if (!saved || saved.ply !== data.ply) saved = { ply: data.ply, lines: [] };
+  var index = saved.lines.findIndex(function (line) { return sameMove(line.expect, expect); });
+  if (index < 0 && saved.lines.length >= CONDITIONAL_LIMIT)
+    return { ok: false, error: 'You can save up to eight conditional replies.' };
+  saved.lines[index < 0 ? saved.lines.length : index] = { expect: expect, reply: reply };
+  s.conditionals[color] = saved;
+  return { ok: true, sessionState: s, broadcast: [conditionalMessage(s, id)] };
+}
+
+function playSessionMove(ctx, s, out, id, color, request) {
+  var epTo = parseSquare(request.to);
+  var wasEp = legalMovesFrom(s.game, parseSquare(request.from)).some(function (c) { return c.to === epTo && c.isEp; });
+  var res = makeMove(s.game, request, ctx.now);
+  if (!res.ok) return res;
+  s.drawOfferBy = null;
+  advanceClock(s, color, ctx.now);
+  syncSummary(s);
+  out.broadcast.push({
+    to: 'all',
+    data: { type: 'moved', by: color, san: res.san, from: request.from, to: request.to, promo: request.promo || null, view: publicSessionView(s, ctx) },
+  });
+  var moveKeys = [];
+  if (res.san.indexOf('=') >= 0) moveKeys.push('promotion');
+  if (wasEp) moveKeys.push('en-passant');
+  if (moveKeys.length) { var mk = {}; mk[id] = moveKeys; addAchievements(out, mk); }
+  if (res.gameOver) {
+    var fin = finishGame(ctx, s, res.gameOver.kind, res.gameOver.reason);
+    out.playerStates = fin.playerStates;
+    out.eloUpdates = fin.eloUpdates;
+    if (fin.scores) out.scores = fin.scores;
+    addAchievements(out, fin.achievements);
+    out.result = fin.result;
+    out.broadcast.push({ to: 'all', data: { type: 'game-over', result: s.result, view: publicSessionView(s, ctx) } });
+  }
+  return res;
+}
+
+function applyConditional(ctx, s, out, id, ply) {
+  var color = s.game.turn;
+  var saved = s.conditionals && s.conditionals[color];
+  if (!saved) return;
+  delete s.conditionals[color];
+  if (saved.ply === ply) {
+    var actual = s.game.moves[s.game.moves.length - 1];
+    var branch = saved.lines.find(function (line) { return sameMove(line.expect, actual); });
+    if (branch) playSessionMove(ctx, s, out, id, color, branch.reply);
+  }
+  out.broadcast.push(conditionalMessage(s, id));
+}
+
 // ---------------------------------------------------------------------------
 // Entry points
 // ---------------------------------------------------------------------------
@@ -718,7 +1022,7 @@ function aiReply(ctx, s, out) {
 function timeoutResult(ctx, s) {
   if (!s || s.game.status !== 'active' || ctx.now < s.deadline) return null;
   var fin;
-  if (s.game.moves.length === 0) {
+  if (s.game.moves.length === 0 && !s.clock) {
     fin = finishGame(ctx, s, 'draw', 'timeout-no-moves');
   } else {
     var winner = s.game.turn === 'white' ? 'black' : 'white';
@@ -732,21 +1036,259 @@ function timeoutResult(ctx, s) {
   }, fin.achievements);
 }
 
-globalThis.game = {
+// Four-seat event rooms use one authoritative session for their separate boards.
+var CHESS_EVENT_MODES = ['swiss', 'arena', 'simul'];
+var ARENA_MS = 12 * 60 * 1000;
+var EVENT_BOARD_LIMIT = 48;
 
-  // How often the platform calls onTick. The only thing onTick does is compare
-  // the 24h move deadline against the clock, so one sweep a second is already
-  // far finer than the deadline it adjudicates. Left undeclared, the platform
-  // ticks at 0.25 Hz — still ample for a 24 h clock, but a declared rate is
-  // what makes a timeout land promptly rather than up to four seconds late.
-  // The host clamps this to the operator override and the global maximum, so
-  // it is a request, not a guarantee.
+function chessEventMode(ctx) {
+  var mode = ctx.room && ctx.room.metadata && ctx.room.metadata.chessEvent;
+  return CHESS_EVENT_MODES.indexOf(mode) < 0 ? null : mode;
+}
+
+function chessEventStanding(s) {
+  return s.entrants.map(function (entry) {
+    var tie = entry.opponents.reduce(function (total, id) { return total + s.entrants.find(function (opp) { return opp.id === id; }).points; }, 0);
+    return { id: entry.id, name: entry.name, points: entry.points, played: entry.opponents.length, tie: tie };
+  }).sort(function (a, b) {
+    return b.points - a.points || (s.mode === 'swiss' ? b.tie - a.tie : b.played - a.played) || a.id.localeCompare(b.id);
+  });
+}
+
+function chessEventPair(entrants) {
+  // The pool is at most eight seats. Search all pairings so an avoidable
+  // rematch does not happen just because the top two players already met.
+  if (!entrants.length) return { penalty: 0, pairs: [] };
+  var first = entrants[0];
+  var best = null;
+  for (var i = 1; i < entrants.length; i++) {
+    var other = entrants[i];
+    var rest = entrants.slice(1, i).concat(entrants.slice(i + 1));
+    var result = chessEventPair(rest);
+    var repeats = first.opponents.filter(function (id) { return id === other.id; }).length;
+    var penalty = result.penalty + 10000 * repeats + 100 * Math.abs(first.points - other.points) + i;
+    if (!best || penalty < best.penalty) best = { penalty: penalty, pairs: [[first, other]].concat(result.pairs) };
+  }
+  return best;
+}
+
+function chessEventStartBoard(s, a, b, now) {
+  var aWhite = s.mode === 'simul' || a.balance < b.balance || (a.balance === b.balance && s.boards.length % 2 === 0);
+  a.balance += aWhite ? 1 : -1;
+  b.balance += aWhite ? -1 : 1;
+  a.waiting = false;
+  b.waiting = false;
+  var board = {
+    id: s.boards.length + 1, round: s.round,
+    white: aWhite ? a.id : b.id, black: aWhite ? b.id : a.id,
+    game: newGameState(), result: null,
+  };
+  initializeClock(board, s.mode === 'simul' ? 'rapid' : 'blitz', now);
+  s.boards.push(board);
+}
+
+function chessEventPairRound(s, now) {
+  var pool = chessEventStanding(s).map(function (row) { return s.entrants.find(function (entry) { return entry.id === row.id; }); })
+    .filter(function (entry) { return !entry.withdrawn; });
+  if (s.mode === 'arena') pool = pool.filter(function (entry) { return entry.waiting; });
+  if (pool.length % 2) {
+    if (s.mode === 'swiss') {
+      var index = pool.length - 1;
+      while (index > 0 && pool[index].bye) index--;
+      var bye = pool.splice(index, 1)[0];
+      bye.points += 1;
+      bye.bye = true;
+      bye.byeRound = s.round;
+    } else {
+      var latest = pool.reduce(function (index, entry, i) { return entry.queuedAt >= pool[index].queuedAt ? i : index; }, 0);
+      pool.splice(latest, 1);
+    }
+  }
+  var matches = chessEventPair(pool).pairs;
+  var before = s.boards.length;
+  for (var i = 0; i < matches.length && s.boards.length < EVENT_BOARD_LIMIT; i++) {
+    chessEventStartBoard(s, matches[i][0], matches[i][1], now);
+  }
+  return s.boards.length > before;
+}
+
+function chessEventSyncSummary(s) {
+  var active = s.boards.filter(function (board) { return !board.result; }).sort(function (a, b) { return a.deadline - b.deadline; })[0];
+  s.summary = {
+    turnPlayerId: active ? active[active.game.turn] : null,
+    deadline: active ? active.deadline : null,
+    status: s.ended ? 'finished' : 'active',
+    moveCount: s.boards.reduce(function (count, board) { return count + board.game.moves.length; }, 0),
+  };
+}
+
+function chessEventView(s, id) {
+  return {
+    type: 'event-state', mode: s.mode, round: s.round, rounds: s.rounds,
+    endAt: s.endAt, ended: s.ended,
+    waiting: s.entrants.find(function (entry) { return entry.id === id; }).waiting,
+    byeRound: s.entrants.find(function (entry) { return entry.id === id; }).byeRound || null,
+    standings: chessEventStanding(s),
+    boards: s.boards.filter(function (board) { return colorOf(board, id); }).map(function (board) {
+      return {
+        id: board.id, round: board.round, white: board.white, black: board.black,
+        turn: board.game.turn, moves: board.game.moves.slice(), result: board.result, control: board.control,
+        deadline: board.deadline, clock: { white: board.clock.white, black: board.clock.black },
+      };
+    }),
+  };
+}
+
+function chessEventOutput(s, recipient) {
+  var listeners = recipient ? [recipient] : s.entrants.map(function (entry) { return entry.id; });
+  var out = {
+    ok: true, sessionState: s,
+    broadcast: listeners.map(function (id) { return { to: [id], data: chessEventView(s, id) }; }),
+  };
+  if (s.ended) {
+    var standing = chessEventStanding(s);
+    out.result = { kind: 'event', reason: s.mode, standings: standing };
+  }
+  return out;
+}
+
+function chessEventFinishBoard(s, board, outcome, now) {
+  board.clock[board.game.turn] = Math.max(0, board.deadline - now);
+  board.result = outcome;
+  board.game.status = 'finished';
+  if (outcome.kind === 'unscored') return;
+  var white = s.entrants.find(function (entry) { return entry.id === board.white; });
+  var black = s.entrants.find(function (entry) { return entry.id === board.black; });
+  white.points += outcome.kind === 'white' ? 1 : outcome.kind === 'draw' ? 0.5 : 0;
+  black.points += outcome.kind === 'black' ? 1 : outcome.kind === 'draw' ? 0.5 : 0;
+  white.opponents.push(black.id);
+  black.opponents.push(white.id);
+  if (s.mode === 'arena') {
+    white.waiting = white.bot;
+    black.waiting = black.bot;
+    white.queuedAt = now;
+    black.queuedAt = now;
+  }
+}
+
+function chessEventAdvance(s, ctx, bots) {
+  if (s.ended) return false;
+  var changed = false;
+  for (var e = 0; e < s.entrants.length; e++) {
+    var entrant = s.entrants[e];
+    if (entrant.withdrawn || !ctx.presence || !ctx.presence[entrant.id] || !ctx.presence[entrant.id].left) continue;
+    entrant.withdrawn = true;
+    entrant.waiting = false;
+    changed = true;
+  }
+  for (var i = 0; i < s.boards.length; i++) {
+    var board = s.boards[i];
+    if (board.result) continue;
+    var side = board.game.turn;
+    var whiteLeft = s.entrants.some(function (entry) { return entry.id === board.white && entry.withdrawn; });
+    var blackLeft = s.entrants.some(function (entry) { return entry.id === board.black && entry.withdrawn; });
+    if (whiteLeft || blackLeft) {
+      chessEventFinishBoard(s, board, { kind: whiteLeft === blackLeft ? 'unscored' : whiteLeft ? 'black' : 'white', reason: 'abandoned' }, ctx.now);
+      changed = true;
+    } else if (board.deadline <= ctx.now && (s.endAt === null || board.deadline <= s.endAt)) {
+      chessEventFinishBoard(s, board, { kind: side === 'white' ? 'black' : 'white', reason: 'timeout' }, ctx.now);
+      changed = true;
+    } else if (s.endAt !== null && s.endAt <= ctx.now) {
+      chessEventFinishBoard(s, board, { kind: 'unscored', reason: 'arena-ended' }, ctx.now);
+      changed = true;
+    } else if (bots && s.entrants.some(function (entry) { return entry.id === board[side] && entry.bot; })) {
+      var botMove = greedyPick(board.game, ctx.random);
+      if (!botMove) continue;
+      var request = { from: algebraic(botMove.from), to: algebraic(botMove.to), promo: botMove.promo || null };
+      var result = makeMove(board.game, request, ctx.now);
+      if (!result.ok) continue;
+      advanceClock(board, side, ctx.now);
+      if (result.gameOver) chessEventFinishBoard(s, board, result.gameOver, ctx.now);
+      changed = true;
+    }
+  }
+  if (s.entrants.filter(function (entry) { return !entry.withdrawn; }).length < 2) {
+    s.ended = true;
+    return true;
+  }
+  if (s.mode === 'arena') {
+    if (s.endAt <= ctx.now || (s.boards.length >= EVENT_BOARD_LIMIT && s.boards.every(function (board) { return board.result; }))) {
+      s.ended = true;
+      return true;
+    }
+    if (s.entrants.filter(function (entry) { return entry.waiting; }).length >= 2 && chessEventPairRound(s, ctx.now)) changed = true;
+  } else if (s.boards.every(function (board) { return board.result; })) {
+    if (s.round >= s.rounds) s.ended = true;
+    else { s.round++; chessEventPairRound(s, ctx.now); }
+    changed = true;
+  }
+  return changed;
+}
+
+function chessEventCreate(ctx, mode) {
+  var seats = ctx.players || [];
+  var min = mode === 'simul' ? 3 : 4;
+  if (seats.length < min || seats.length > 8 || seats.some(function (seat, index) {
+    return !seat.id || seats.findIndex(function (other) { return other.id === seat.id; }) !== index;
+  })) return { ok: false, error: 'This chess event needs more players.' };
+  var slotZero = (ctx.room.roster || []).find(function (seat) { return seat.slot === 0 && seat.team === 0 && seat.userId; });
+  var entrants = seats.map(function (seat) {
+    return { id: seat.id, name: seat.displayName || seat.name || seat.id, bot: !!seat.ai, points: 0, opponents: [], balance: 0, waiting: true, queuedAt: ctx.now };
+  });
+  var s = {
+    kind: 'chess-event', mode: mode, entrants: entrants, boards: [], round: 1,
+    rounds: mode === 'swiss' ? 3 : 1, endAt: mode === 'arena' ? ctx.now + ARENA_MS : null, ended: false,
+  };
+  if (mode === 'simul') {
+    var exhibitor = entrants.find(function (entry) { return slotZero && slotZero.userId === entry.id; }) || entrants[0];
+    entrants.forEach(function (entry) { if (entry.id !== exhibitor.id) chessEventStartBoard(s, exhibitor, entry, ctx.now); });
+  } else {
+    chessEventPairRound(s, ctx.now);
+  }
+  chessEventSyncSummary(s);
+  return chessEventOutput(s);
+}
+
+function chessEventCommand(ctx, s) {
+  var id = ctx.message.from;
+  var entry = s.entrants.find(function (p) { return p.id === id && !p.bot; });
+  if (!entry) return { ok: false, error: 'You are not a player in this event.' };
+  var request = ctx.message.data || {};
+  var changed = chessEventAdvance(s, ctx, false);
+  if (s.ended || request.type === 'sync') {
+    if (changed) chessEventSyncSummary(s);
+    return chessEventOutput(s, changed ? null : id);
+  }
+  var board = s.boards.find(function (match) { return match.id === request.board && !match.result && colorOf(match, id); });
+  if (request.type === 'event-queue' && typeof request.ready === 'boolean' && s.mode === 'arena' && !s.boards.some(function (match) { return !match.result && colorOf(match, id); })) {
+    if (entry.waiting !== request.ready) entry.queuedAt = ctx.now;
+    entry.waiting = request.ready;
+  } else if (board && request.type === 'event-resign') {
+    chessEventFinishBoard(s, board, { kind: board.white === id ? 'black' : 'white', reason: 'resignation' }, ctx.now);
+  } else if (board && request.type === 'event-move' && board[board.game.turn] === id) {
+    var mover = board.game.turn;
+    var res = makeMove(board.game, request, ctx.now);
+    if (!res.ok) return { ok: false, error: res.error };
+    advanceClock(board, mover, ctx.now);
+    if (res.gameOver) chessEventFinishBoard(s, board, res.gameOver, ctx.now);
+  } else {
+    if (changed) { chessEventSyncSummary(s); return chessEventOutput(s); }
+    return { ok: false, error: 'This event action is not available now.' };
+  }
+  chessEventAdvance(s, ctx, false);
+  chessEventSyncSummary(s);
+  return chessEventOutput(s);
+}
+
+globalThis.game = {
+  queues: Object.keys(TIME_CONTROLS).map(function (key) { return { key: key, teams: 2, teamSize: 1 }; }),
+
+  // Every move also checks the deadline, independent of tick frequency.
   tickRateHz: 1,
 
   // Correspondence games outlive their players' visits: a session pauses while
   // nobody is connected instead of ending as abandoned after five minutes. The
-  // 24h move deadline stays on the wall clock (ctx.now, not ctx.now - pausedMs),
-  // so a player who never comes back still loses on time.
+  // The clock runs through a disconnect for both Daily and Live games.
   persistent: true,
 
   // Granted only by this script (gameAchievements, and promotion / en passant
@@ -771,6 +1313,8 @@ globalThis.game = {
   // A new session between exactly two players. Colors: random the first time a
   // pair meets, then alternate on every subsequent game between the same two.
   createSession: function (ctx) {
+    var eventMode = chessEventMode(ctx);
+    if (eventMode) return chessEventCreate(ctx, eventMode);
     if (!ctx.players || ctx.players.length !== 2)
       return { ok: false, error: 'Chess needs exactly 2 players.' };
     var a = ctx.players[0].id, b = ctx.players[1].id;
@@ -794,11 +1338,14 @@ globalThis.game = {
       // legal, unfinished game resumes.
       var saved = ctx.sessionState && ctx.sessionState.resumePractice;
       var humanIsWhite = saved ? saved.humanWhite === true : ctx.random < 0.5;
+      var start960 = saved ? saved.start960 : ctx.sessionState && ctx.sessionState.start960;
+      var bot = (saved || ctx.sessionState || {}).bot;
       var ps = {
         white: humanIsWhite ? humanId : aiEntry.id,
         black: humanIsWhite ? aiEntry.id : humanId,
         aiId: aiEntry.id,
-        game: newGameState(),
+        bot: ctx.sessionId === 'practice' && Object.prototype.hasOwnProperty.call(PRACTICE_BOTS, bot) ? bot : null,
+        game: newGameState(start960),
         createdAt: ctx.now,
         deadline: ctx.now + MOVE_TIMEOUT_MS,
         result: null,
@@ -836,12 +1383,14 @@ globalThis.game = {
 
     var s = {
       white: white, black: black,
-      game: newGameState(),
+      // Color selection uses the first binary digit. Use the remaining value
+      // so both first-time color assignments can reach every opening.
+      game: newGameState(ctx.matchmaking && ctx.matchmaking.queue === 'chess960' ? Math.floor((ctx.random * 2 % 1) * 960) : undefined),
       createdAt: ctx.now,
-      deadline: ctx.now + MOVE_TIMEOUT_MS,   // white's clock starts immediately
       result: null,
       drawOfferBy: null,
     };
+    initializeClock(s, ctx.matchmaking && ctx.matchmaking.queue, ctx.now);
     syncSummary(s);
 
     var playerStates = {};
@@ -861,6 +1410,7 @@ globalThis.game = {
   onPlayerMessage: function (ctx) {
     var s = ctx.sessionState;
     if (!s) return { ok: false, error: 'No such session.' };
+    if (s.kind === 'chess-event') return chessEventCommand(ctx, s);
     var from = ctx.message.from;
     var data = ctx.message.data || {};
     var color = colorOf(s, from);
@@ -874,44 +1424,47 @@ globalThis.game = {
 
     // --- commands that work on finished games -----------------------------
     if (data.type === 'sync') {
-      return { ok: true, broadcast: [{ to: [from], data: publicSessionView(s, ctx) }] };
+      var broadcast = [{ to: [from], data: publicSessionView(s, ctx) }];
+      if (!s.aiId && !s.clock && s.game.status === 'active') broadcast.push(conditionalMessage(s, from));
+      return { ok: true, broadcast: broadcast };
     }
     if (s.game.status !== 'active')
       return { ok: false, error: 'Game is over.' };
 
     // --- game commands ----------------------------------------------------
+    if (data.type === 'save-conditional') return saveConditional(ctx, s, from, color, data);
+    if (data.type === 'clear-conditionals') {
+      var expectation = conditionalMove(data.expect);
+      if (data.expect != null && !expectation) return { ok: false, error: 'Invalid conditional reply.' };
+      var saved = s.conditionals && s.conditionals[color];
+      if (saved && saved.ply === data.ply) {
+        if (expectation) {
+          saved.lines = saved.lines.filter(function (line) { return !sameMove(line.expect, expectation); });
+        }
+        if (!expectation || !saved.lines.length) delete s.conditionals[color];
+      }
+      return { ok: true, sessionState: s, broadcast: [conditionalMessage(s, from)] };
+    }
+
+    if (data.type === 'practice-ai-move') {
+      var botColor = s.aiId && colorOf(s, s.aiId);
+      if (ctx.sessionId !== 'practice' || !s.bot || from === s.aiId || botColor !== s.game.turn || data.ply !== s.game.moves.length) {
+        return { ok: false, error: 'Not your turn.' };
+      }
+      var botOut = { ok: true, sessionState: s, broadcast: [] };
+      var botResult = playSessionMove(ctx, s, botOut, s.aiId, botColor, data);
+      return botResult.ok ? botOut : { ok: false, error: botResult.error };
+    }
+
     if (data.type === 'move') {
       if (s.game.turn !== color) return { ok: false, error: 'Not your turn.' };
-      // Read before the move is played: whether it takes en passant.
-      var epTo = parseSquare(data.to);
-      var wasEp = legalMovesFrom(s.game, parseSquare(data.from)).some(function (c) { return c.to === epTo && c.isEp; });
-      var res = makeMove(s.game, { from: data.from, to: data.to, promo: data.promo }, ctx.now);
+      var ply = s.game.moves.length;
+      var out = { ok: true, sessionState: s, broadcast: [] };
+      var res = playSessionMove(ctx, s, out, from, color, data);
       if (!res.ok) return { ok: false, error: res.error };
-      s.drawOfferBy = null;                          // a move declines any offer
-      s.deadline = ctx.now + MOVE_TIMEOUT_MS;        // opponent's 24h starts now
-      syncSummary(s);
-      var out = {
-        ok: true,
-        sessionState: s,
-        broadcast: [{
-          to: 'all',
-          data: { type: 'moved', by: color, san: res.san, from: data.from, to: data.to, promo: data.promo || null, view: publicSessionView(s, ctx) },
-        }],
-      };
-      var moveKeys = [];
-      if (res.san.indexOf('=') >= 0) moveKeys.push('promotion');
-      if (wasEp) moveKeys.push('en-passant');
-      if (moveKeys.length) { var mk = {}; mk[from] = moveKeys; addAchievements(out, mk); }
-      if (res.gameOver) {
-        var fin = finishGame(ctx, s, res.gameOver.kind, res.gameOver.reason);
-        out.playerStates = fin.playerStates;
-        out.eloUpdates = fin.eloUpdates;
-        if (fin.scores) out.scores = fin.scores;
-        addAchievements(out, fin.achievements);
-        out.result = fin.result;
-        out.broadcast.push({ to: 'all', data: { type: 'game-over', result: s.result, view: publicSessionView(s, ctx) } });
-      } else {
-        aiReply(ctx, s, out);   // no-op unless this is hal's turn
+      if (!res.gameOver) {
+        if (s.aiId) aiReply(ctx, s, out);
+        else applyConditional(ctx, s, out, otherId(s, from), ply);
       }
       return out;
     }
@@ -975,11 +1528,14 @@ globalThis.game = {
     return { ok: false, error: 'Unknown command: ' + String(data.type) };
   },
 
-  // Periodic sweep from the platform. Adjudicates the 24h move timeout:
-  //  - nobody has moved yet  -> draw (no rating change beyond the draw math? no:
-  //    spec says it "counts as a draw", so it is rated as one)
-  //  - somebody has moved    -> the player to move loses on time
+  // Adjudicate expired clocks while neither player is issuing a command.
   onTick: function (ctx) {
+    var s = ctx.sessionState;
+    if (s && s.kind === 'chess-event') {
+      if (!chessEventAdvance(s, ctx, true)) return { ok: true };
+      chessEventSyncSummary(s);
+      return chessEventOutput(s);
+    }
     return timeoutResult(ctx, ctx.sessionState) || { ok: true };
   },
 };
@@ -991,11 +1547,16 @@ globalThis.game = {
 // authority — every command is still validated server-side.
 // ---------------------------------------------------------------------------
 globalThis.chessRules = {
+  timeControls: TIME_CONTROLS,
   START_BOARD: START_BOARD,
   newGameState: newGameState,
   legalMovesFrom: legalMovesFrom,
   allLegalMoves: allLegalMoves,
   makeMove: makeMove,
+  sanFor: sanFor,
+  analysePosition: analysePosition,
+  styledPracticeMove: styledPracticeMove,
+  positionKey: positionKey,
   inCheck: inCheck,
   pieceColor: pieceColor,
   parseSquare: parseSquare,

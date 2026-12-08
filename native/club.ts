@@ -3,7 +3,7 @@ import { localizedStyle as __l10nStyle } from "./l10n/font.js";
 import { localizedFont as __l10nFont } from "./l10n/font.js";
 // The club: practice for everyone; for a signed-in player matchmaking, My
 // games, invitations, friends' ratings and recent games.
-import { clipboard, frame } from "starhermit:engine";
+import { clipboard, files, frame } from "starhermit:engine";
 import * as ui from "starhermit:ui";
 import {
   achievements, friends, gameInfo, inviteLink, leaderboards, matchmaking, player, replays, requestSignIn, sessions,
@@ -11,11 +11,15 @@ import {
 } from "starhermit:platform";
 import { storage } from "starhermit:storage";
 import { PALETTE } from "./board.js";
+import { botDescription, botName, PRACTICE_BOTS } from "./bots.js";
 import { achievementText, fmtLeft, reasonText, T } from "./i18n.js";
+import { MAX_PGN_SIZE, readPgn } from "./pgn.js";
+import { rules } from "./rules.js";
 import { sfx } from "./sfx.js";
 import { hasKeptPractice } from "./table.js";
 import { errorText, loadName, nameOf, nav, scrollPanel, short, toast, type Screen } from "./shell.js";
-import { card, cardButton, divider, drawKeyArt, framedPanel, note, panelTitle, pill, primaryButton, smallButton, spacer, TOP_BAR, topBar } from "./style.js";
+import { card, cardButton, divider, drawKeyArt, framedPanel, modeButton, note, panelTitle, pill, primaryButton, smallButton, spacer, TOP_BAR, topBar } from "./style.js";
+import { CONTROLS, controlLabel, platformNow, type TimeControlKey } from "./time-controls.js";
 
 const HOUR_MS = 60 * 60 * 1000;
 const HAL_AFTER_S = 30;
@@ -25,10 +29,14 @@ const HOW_TO = [
   "Pick one of your pieces to see where it can go, then pick one of its dots. Only legal moves are shown.",
   "Special moves: castling (the king steps two squares toward a rook, which jumps over it), en passant, and promotion when a pawn reaches the far side.",
   "A game is drawn by stalemate, threefold repetition, the fifty-move rule, too little material to mate, or agreement.",
-  "Club games are correspondence chess: one move a day, 24 hours per move, rated with Elo. Practice against hal any time — no clock, no rating.",
+  "Choose a Live clock or a Daily move limit for rated club games. Practice any time without a clock or rating.",
 ];
 
 export class ClubScreen implements Screen {
+  private pgnImport = false;
+  private pgnDraft = "";
+  private pgnError = false;
+  private botPicker = false;
   private me: GameStats | null = null;
   private replaysEnabled = true;
   private games: Session[] = [];
@@ -38,6 +46,7 @@ export class ClubScreen implements Screen {
   private recent: ReplaySummary[] = [];
   private link: string | null = null;
   private searchingSince: number | null = null;
+  private control: TimeControlKey = "default";
   private friendPicker: Friend[] | null = null;
   private timers: number[] = [];
   private busy = false;
@@ -54,6 +63,7 @@ export class ClubScreen implements Screen {
   }
 
   dispose(): void {
+    this.pgnImport = false;
     for (const t of this.timers) clearInterval(t);
   }
 
@@ -92,22 +102,25 @@ export class ClubScreen implements Screen {
 
   // -- Matchmaking -------------------------------------------------------------------
   private async resumeSearch(): Promise<void> {
-    const saved = storage.getJson(this.storageKey()) as { startedAt?: number } | null;
+    const saved = storage.getJson(this.storageKey()) as { startedAt?: number; control?: TimeControlKey } | null;
     if (!saved) return;
     try {
       const t = await matchmaking.ticket();
-      if (t && t.status === "queued") { this.searchingSince = saved.startedAt ?? Date.now(); this.poll(); }
+      if (t && t.status === "queued") {
+        if (saved.control && CONTROLS.includes(saved.control)) this.control = saved.control;
+        this.searchingSince = saved.startedAt ?? Date.now();
+        this.poll();
+      }
       else storage.remove(this.storageKey());
     } catch { storage.remove(this.storageKey()); }
   }
 
   private async startSearch(): Promise<void> {
     try {
-      const queues = await matchmaking.queues().catch(() => []);
-      const t = await matchmaking.enqueue(queues.map((q) => q.key));
+      const t = await matchmaking.enqueue(this.control === "default" ? [] : [this.control]);
       if (t.status === "matched" && t.sessionId) { sfx("matchFound"); nav.table(t.sessionId); return; }
       this.searchingSince = Date.now();
-      storage.setJson(this.storageKey(), { startedAt: this.searchingSince });
+      storage.setJson(this.storageKey(), { startedAt: this.searchingSince, control: this.control });
       this.poll();
     } catch (e) {
       toast(T("Cannot queue: {error}", { error: errorText(e) }), true);
@@ -164,6 +177,8 @@ export class ClubScreen implements Screen {
       const w = Math.min(460, cw);
       scrollPanel("club-guest", { x: x0 + (cw - w) / 2 * scale, y: top + Math.min(60, height / scale * 0.06) * scale, width: (w + 12) * scale, height: h }, () => this.guest(w));
       this.howToDialog();
+      this.pgnDialog();
+      this.botDialog();
       return;
     }
     const wide = cw >= 760;
@@ -182,6 +197,53 @@ export class ClubScreen implements Screen {
     }
     this.friendDialog();
     this.howToDialog();
+    this.pgnDialog();
+    this.botDialog();
+  }
+
+  private botDialog(): void {
+    if (!this.botPicker) return;
+    const { width, height, scale } = frame();
+    const available = Math.min(425, width / scale - 66);
+    const open = ui.dialog("practice-opponents", T("Practice opponents"), true, () => {
+      ui.scrollArea("practice-bots", { width: available, height: Math.min(360, height / scale - 185) }, () => {
+        ui.column("bot-list", () => {
+          for (const bot of PRACTICE_BOTS) {
+            framedPanel(`bot-card-${bot}`, available - 14, () => {
+              if (primaryButton(`play-bot-${bot}`, botName(bot), { wide: true })) nav.practice(false, undefined, bot);
+              ui.paragraph(botDescription(bot), available - 46, { size: 13.5, tone: "muted" });
+            }, 6);
+          }
+        }, { spacing: 10 });
+      });
+    });
+    if (!open) this.botPicker = false;
+  }
+
+  private openPgn(source: string): void {
+    try { nav.replay(readPgn(source, rules)); }
+    catch { this.pgnError = true; }
+  }
+
+  private pgnDialog(): void {
+    if (!this.pgnImport) return;
+    const { width, scale } = frame();
+    const open = ui.dialog("import-pgn", T("Open PGN"), true, () => {
+      const input = "pgn-source";
+      this.pgnDraft = ui.textField(input, this.pgnDraft, { maxChars: 64000, width: Math.min(460, width / scale - 72), placeholder: T("Paste PGN") });
+      if (this.pgnError) ui.paragraph(T("Could not read a legal game from this PGN."), Math.min(460, width / scale - 72));
+      ui.row("pgn-import-actions", () => {
+        if (ui.id("open-replay").button(T("Open replay"), { disabled: !this.pgnDraft.trim() }) || ui.submitted(input)) this.openPgn(this.pgnDraft);
+        if (ui.id("open-pgn-file").button(T("Choose file"))) {
+          void files.open({ accept: [".pgn", ".txt"] }).then(file => {
+            if (!file || !this.pgnImport) return;
+            if (file.bytes.length > MAX_PGN_SIZE) this.pgnError = true;
+            else this.openPgn(new TextDecoder().decode(file.bytes));
+          }).catch(() => { this.pgnError = true; });
+        }
+      }, { spacing: 8 });
+    });
+    if (!open) { this.pgnImport = false; this.pgnDraft = ""; this.pgnError = false; }
   }
 
   /** The rules in five lines, for players new to chess. */
@@ -205,22 +267,37 @@ export class ClubScreen implements Screen {
     const inner = w - 56;
     framedPanel("landing", w, () => {
       ui.label(T("Take a seat"), { font: __l10nFont("serif"), size: 28, weight: "600" });
-      if (primaryButton("play-local", T("Play"), { wide: true })) nav.practice(false);
+      if (hasKeptPractice()) {
+        if (primaryButton("resume-practice", T("Resume practice"), { wide: true })) nav.practice(true);
+        if (modeButton("play-local", T("Play"))) nav.practice(false);
+      } else {
+        if (primaryButton("play-local", T("Play"), { wide: true })) nav.practice(false);
+      }
       ui.style(__l10nStyle("hint")).label(T("Practice against hal right now — no sign-in needed."));
+      if (modeButton("play-puzzles", T("Puzzles"))) nav.puzzles();
+      if (modeButton("practice-960-guest", T("Chess960"))) nav.practice(false, Math.floor(Math.random() * 960));
+      if (modeButton("guest-events", T("Chess events"))) nav.events();
       ui.row("landing-more", () => {
-        if (hasKeptPractice() && smallButton("resume-practice", T("Resume practice"))) nav.practice(true);
+        if (smallButton("bots-landing", T("Practice opponents"))) this.botPicker = true;
         if (smallButton("how-to", T("How to play"))) this.howTo = true;
-      }, { spacing: 8, justify: "center", width: inner });
+      }, { spacing: 8, justify: "center", width: inner, wrap: true });
       divider("landing-or", T("or sign in to the club"), inner);
-      if (primaryButton("sign-in", T("starhermit.signIn"), { wide: true })) {
+      if (modeButton("sign-in", T("starhermit.signIn"))) {
         requestSignIn().then((pl) => { if (pl) nav.club(); }, (e) => toast(errorText(e), true));
       }
-    }, 14, true);
+      ui.row("landing-tools", () => {
+        if (smallButton("pgn-landing", T("Open PGN"))) this.pgnImport = true;
+        if (smallButton("landing-explorer", T("Opening explorer"))) nav.analytics("explorer");
+        if (smallButton("landing-insights", T("Insights"))) nav.analytics("insights");
+        if (smallButton("landing-study", T("Studies"))) nav.study();
+      }, { spacing: 7, justify: "center", width: inner, wrap: true });
+    }, 11, true);
   }
 
   private playPanel(w: number): void {
     ui.column("play", () => {
       if (this.searchingSince == null) {
+        this.control = CONTROLS[ui.id("time-control").style(__l10nStyle({ maxWidth: w })).select(T("Time control"), CONTROLS.indexOf(this.control), CONTROLS.map(controlLabel))] ?? "default";
         ui.row("play-row", () => {
           if (primaryButton("play-online", T("Play"), { big: true, disabled: this.busy })) {
             this.busy = true;
@@ -235,14 +312,29 @@ export class ClubScreen implements Screen {
           ui.label(T("Looking for an opponent…"), { font: __l10nFont("serif"), color: PALETTE.muted });
           if (ui.id("cancel-search").button(T("Cancel"))) this.stopSearch(true);
           const waited = (Date.now() - this.searchingSince!) / 1000;
-          if (waited >= HAL_AFTER_S && primaryButton("play-hal", T("Play against hal"))) this.playHal();
+          if (this.control === "default" && waited >= HAL_AFTER_S && primaryButton("play-hal", T("Play against hal"))) this.playHal();
         }, { spacing: 14, align: "center" });
+        note(controlLabel(this.control));
       }
       ui.row("play-row-2", () => {
         if (hasKeptPractice() && smallButton("resume-practice", T("Resume practice"))) nav.practice(true);
         if (smallButton("how-to", T("How to play"))) this.howTo = true;
       }, { spacing: 8 });
+      if (smallButton("practice-960-club", T("Practice Chess960"))) nav.practice(false, Math.floor(Math.random() * 960));
+      if (smallButton("play-puzzles", T("Puzzles"))) nav.puzzles();
+      if (smallButton("chess-events", T("Chess events"))) nav.events();
+      this.analyticsLinks("play", w);
     }, { spacing: 10, width: w });
+    if (smallButton("pgn-play", T("Open PGN"))) this.pgnImport = true;
+    if (smallButton("bots-play", T("Practice opponents"))) this.botPicker = true;
+  }
+
+  private analyticsLinks(key: string, width: number): void {
+    ui.row(`${key}-analytics`, () => {
+      if (smallButton(`${key}-explorer`, T("Opening explorer"))) nav.analytics("explorer");
+      if (smallButton(`${key}-insights`, T("Insights"))) nav.analytics("insights");
+      if (smallButton(`${key}-study`, T("Studies"))) nav.study();
+    }, { spacing: 7, width, wrap: true });
   }
 
   /** A panel's header: the title, and a note or buttons at the end (on a
@@ -267,7 +359,7 @@ export class ClubScreen implements Screen {
       const narrow = w < 520;
       for (const g of this.games) {
         const opp = g.players.find((x) => x.userId !== player()?.userId);
-        const left = g.deadline ? g.deadline - Date.now() : null;
+        const left = g.deadline ? g.deadline - platformNow() : null;
         const urgent = left != null && left < HOUR_MS && g.myTurn;
         card(`game-card-${g.sessionId}`, inner, () => {
           if (cardButton(`game-${g.sessionId}`, short(opp ? nameOf(opp.userId) : "hal"))) nav.table(g.sessionId);
@@ -361,6 +453,12 @@ export class ClubScreen implements Screen {
         for (const r of this.recent) {
           const opp = r.players.find((x) => x.userId !== me);
           const res = r.result as { kind?: string; reason?: string; white?: string; eloBefore?: Record<string, number>; eloAfter?: Record<string, number> } | null;
+          if (res?.kind === "event") {
+            card(`recent-${r.sessionId}`, inner, () => {
+              if (cardButton(`event-standings-${r.sessionId}`, T("Chess event standings"))) nav.events(r.sessionId, true);
+            });
+            continue;
+          }
           const myColor = res?.white === me ? "white" : "black";
           const outcome = !res?.kind ? "" : res.kind === "draw" ? T("Drawn")
             : res.kind === "white" || res.kind === "black" ? (res.kind === myColor ? T("Won") : T("Lost")) : T("Abandoned");

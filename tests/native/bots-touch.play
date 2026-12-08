@@ -1,0 +1,19 @@
+# viewport 390x844
+until 350 Take a seat
+frames 32
+touch =Practice opponents
+until 160 Ward · Defensive
+expect Rook · Attacking
+expect Sage · Positional
+frames 15
+touch =Ward · Defensive
+until 350 Your move
+expect Ward
+save practice-ward
+touch ← Club
+until 160 Resume practice
+frames 12
+touch =Resume practice
+until 250 Your move
+expect Ward
+save practice-ward-resumed

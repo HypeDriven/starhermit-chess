@@ -14,13 +14,18 @@ import {
 } from "starhermit:platform";
 import { authority } from "starhermit:script";
 import { storage } from "starhermit:storage";
-import { drawBoard, moveFocus, PALETTE, squareAt } from "./board.js";
+import { drawBoard, drawCapturedBar, moveFocus, PALETTE, squareAt, type DragVisual } from "./board.js";
+import { rememberOnline, rememberPractice } from "./chess-history.js";
+import { gameOutcome } from "./game-statistics.js";
+import type { PracticeBot } from "./bots.js";
 import { hintFor, hintText, markSeen, type HintId } from "./hints.js";
 import { achievementText, colorName, fmtLeft, reasonText, spokenMove, spokenSquare, T } from "./i18n.js";
-import { checkSquare, replayMoves, rules, type Color, type GameState, type LoggedMove, type Move } from "./rules.js";
+import { pgnResult } from "./pgn.js";
+import { checkSquare, moveSquares, replayMoves, rules, type Color, type GameState, type LoggedMove, type Move } from "./rules.js";
 import { sfx, sfxForMove } from "./sfx.js";
 import { errorText, loadName, nameOf, nav, scrollPanel, short, splitLayout, toast, type Screen } from "./shell.js";
 import { framedPanel, note, panelTitle, primaryButton, topBar } from "./style.js";
+import { clockText, controlLabel, controlSettings, platformNow, type TimeControlKey } from "./time-controls.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
@@ -32,6 +37,8 @@ const PRACTICE_HAL = "hal";
 // after every move and replayed by server.js when the player resumes.
 interface KeptPractice {
   humanWhite: boolean;
+  start960?: number;
+  bot?: PracticeBot;
   moves: { from: string; to: string; promo: string | null }[];
 }
 const KEPT_KEY = "practice.game";
@@ -59,14 +66,18 @@ interface View {
   black: string;
   ratings: { white: number; black: number };
   board: string;
+  start960?: number | null;
   turn: Color;
   moves: LoggedMove[];
   status: "active" | "finished";
-  result: { kind: string; reason: string } | null;
+  result: { kind: string; reason: string; at?: number } | null;
   deadline: number;
+  control?: TimeControlKey;
+  clock?: Record<Color, number> | null;
   drawOfferBy: Color | null;
   ai: Color | null;
   aiName: string | null;
+  bot?: PracticeBot | null;
 }
 
 interface Link {
@@ -75,11 +86,16 @@ interface Link {
 }
 
 type Pending = { at: number; data: { [k: string]: JsonValue } };
+type PlannedMove = { from: string; to: string; promo: string | null };
+type ConditionalLine = { expect: PlannedMove; reply: PlannedMove };
+type ConditionalPlan = { game: GameState; ply: number; expect: PlannedMove | null };
 
 const RULE_MESSAGES = [
   "Malformed square.", "Invalid promotion piece.", "Promotion piece required (q, r, b or n).",
   "Illegal move.", "No such session.", "You are not a player in this game.", "Game is over.",
   "Not your turn.", "Draw already offered.", "No draw offer to accept.", "No draw offer to decline.",
+  "Conditional replies are only available while waiting in a Daily game.", "Invalid conditional reply.",
+  "You can save up to eight conditional replies.",
   "Command rejected.",
 ];
 
@@ -90,6 +106,8 @@ export class TableScreen implements Screen {
   private me: string;
   private selected = -1;
   private dests: Move[] = [];
+  private manualFlip = false;
+  private dragState: { from: number; piece: string; startX: number; startY: number; x: number; y: number; active: boolean } | null = null;
   /** The first-time hint for this position ("" until worked out) and the one shown. */
   private hint: HintId | null | "" = "";
   private shownHint: HintId | null = null;
@@ -100,6 +118,10 @@ export class TableScreen implements Screen {
   private confirm: "resign" | "draw" | null = null;
   private over: { title: string; reason: string; rating: string; rank: string } | null = null;
   private awaitingEcho = false;
+  private botPly = -1;
+  private awaitingConditional = false;
+  private conditionalPlan: ConditionalPlan | null = null;
+  private conditionalLines: ConditionalLine[] = [];
   private conn: "connecting" | "open" | "reconnecting" | "closed" = "connecting";
   private oppOnline: boolean | null = null;
   private warned = false;
@@ -114,11 +136,11 @@ export class TableScreen implements Screen {
   private voiceOn = false;
   private failure = "";
 
-  constructor(private readonly sessionId: string | null, resume = false) {
+  constructor(private readonly sessionId: string | null, resume = false, start960?: number, bot?: PracticeBot) {
     const p = player();
     this.me = sessionId ? p!.userId : PRACTICE_ME;
     if (!sessionId && !resume) keepPractice(null);
-    this.link = sessionId ? this.connect(sessionId) : this.practice(p?.displayName ?? T("You"), resume ? keptPractice() : null);
+    this.link = sessionId ? this.connect(sessionId) : this.practice(p?.displayName ?? T("You"), resume ? keptPractice() : null, start960, bot);
   }
 
   // -- Connections ----------------------------------------------------------------
@@ -154,13 +176,16 @@ export class TableScreen implements Screen {
     return { send: (c) => socket.sendCommand(c), close: () => socket.close() };
   }
 
-  private practice(myName: string, resumeFrom: KeptPractice | null): Link {
+  private practice(myName: string, resumeFrom: KeptPractice | null, start960?: number, bot?: PracticeBot): Link {
+    const setup = resumeFrom ? { resumePractice: resumeFrom as unknown as JsonValue } : {
+      ...(start960 == null ? {} : { start960 }), ...(bot ? { bot } : {}),
+    };
     const a = authority("server.js", {
       context: {
         sessionId: "practice",
         players: [{ id: PRACTICE_ME, name: myName }, { id: PRACTICE_HAL, name: "hal", ai: true }],
         // server.js replays a kept game's moves (createSession's resumePractice).
-        sessionState: resumeFrom ? { resumePractice: { humanWhite: resumeFrom.humanWhite, moves: resumeFrom.moves } } : null,
+        sessionState: setup,
         playerStates: {},
       },
       player: PRACTICE_ME,
@@ -216,6 +241,9 @@ export class TableScreen implements Screen {
       case "state":
         this.setView(data as unknown as View);
         break;
+      case "event-state":
+        if (this.sessionId) nav.events(this.sessionId);
+        break;
       case "moved": {
         this.awaitingEcho = false;
         sfxForMove(String(data.san));
@@ -224,6 +252,15 @@ export class TableScreen implements Screen {
         ui.announce(data.by === this.myColor() ? T("You played {move}", { move }) : T("{name} played {move}", { name: this.oppName(), move }));
         break;
       }
+      case "conditionals":
+        if (data.ply === this.view?.moves.length) {
+          this.conditionalLines = data.lines as unknown as ConditionalLine[];
+          if (this.awaitingConditional) {
+            ui.announce(T("Conditional reply saved."));
+          }
+        }
+        this.awaitingConditional = false;
+        break;
       case "game-over":
         this.setView(data.view as unknown as View);
         this.finished();
@@ -238,7 +275,7 @@ export class TableScreen implements Screen {
         break;
       case "draw-declined":
         if (this.view) this.view = { ...this.view, drawOfferBy: null };
-        if (data.by !== this.myColor()) toast(this.view?.ai ? T("hal declines the draw.") : T("{name} declines the draw.", { name: this.oppName() }));
+        if (data.by !== this.myColor()) toast(this.view?.aiName === "hal" ? T("hal declines the draw.") : T("{name} declines the draw.", { name: this.oppName() }));
         break;
     }
   }
@@ -246,25 +283,48 @@ export class TableScreen implements Screen {
   private refused(message: string): void {
     console.warn(`refused: ${message}`);
     this.awaitingEcho = false;
+    this.awaitingConditional = false;
     sfx("illegal");
     toast(RULE_MESSAGES.includes(message) ? T(message) : message, true);
   }
 
   private setView(v: View): void {
     const first = !this.view;
+    if (this.view?.moves.length !== v.moves.length || v.status !== "active") {
+      this.conditionalLines = [];
+      this.awaitingConditional = false;
+    }
+    this.conditionalPlan = null;
     this.view = v;
+    const result = v.status === "finished" ? gameOutcome(v.result?.kind) : null;
+    const side = v.white === this.me ? "white" : v.black === this.me ? "black" : null;
+    if (result && side && this.sessionId) rememberOnline(this.sessionId, this.me, v.moves, result, side,
+      v.control ?? (v.start960 == null ? "default" : "chess960"), v.start960 ?? undefined);
     if (!this.sessionId) {
-      keepPractice(v.status === "active" && v.moves.length ? {
+      if (result && side) rememberPractice(v.moves, result, side, v.result?.at, v.start960 ?? undefined);
+      keepPractice(v.status === "active" && (v.moves.length > 0 || v.start960 != null || v.bot) ? {
         humanWhite: v.white === PRACTICE_ME,
+        ...(v.start960 != null ? { start960: v.start960 } : {}),
+        ...(v.bot ? { bot: v.bot } : {}),
         moves: v.moves.map((m) => ({ from: m.from, to: m.to, promo: m.promo ?? null })),
       } : null);
     }
-    this.game = replayMoves(v.moves).game;
+    this.game = replayMoves(v.moves, v.start960 ?? undefined).game;
     this.hint = "";
     this.selected = -1;
     this.dests = [];
     this.promo = null;
     if (first && v.status === "finished" && v.result) this.finished(false);
+  }
+
+  private playStyledReply(): void {
+    const v = this.view;
+    if (this.sessionId || !v?.bot || v.status !== "active" || v.turn !== v.ai || this.botPly === v.moves.length) return;
+    const move = rules.styledPracticeMove(this.game, v.bot);
+    if (!move) return;
+    this.botPly = v.moves.length;
+    if (!this.link.send({ type: "practice-ai-move", ply: this.botPly, from: rules.algebraic(move.from),
+      to: rules.algebraic(move.to), promo: move.promo ?? null })) this.botPly = -1;
   }
 
   private finished(withSound = true): void {
@@ -336,12 +396,18 @@ export class TableScreen implements Screen {
     const v = this.view;
     return !!v && v.status === "active" && v.turn === this.myColor() && !this.awaitingEcho && !this.queue.length;
   }
-  private flipped(): boolean { return this.myColor() === "black"; }
+  private canPlan(): boolean {
+    const v = this.view;
+    return !!this.sessionId && !!v && this.conn === "open" && v.status === "active" && !v.ai && !v.clock
+      && this.myColor() !== null && v.turn !== this.myColor();
+  }
+  private flipped(): boolean { return (this.myColor() === "black") !== this.manualFlip; }
 
   // -- Input ----------------------------------------------------------------------------
   private clickSquare(i: number): void {
-    if (!this.canMove() || i < 0) return;
-    const p = this.game.board[i]!;
+    if (i < 0 || (!this.canMove() && !this.conditionalPlan)) return;
+    const game = this.conditionalPlan?.game ?? this.game;
+    const p = game.board[i]!;
     if (this.selected >= 0) {
       const moves = this.dests.filter((m) => m.to === i);
       if (moves.length) {
@@ -350,9 +416,9 @@ export class TableScreen implements Screen {
         return;
       }
     }
-    if (p !== "." && rules.pieceColor(p) === this.myColor() && i !== this.selected) {
+    if (p !== "." && rules.pieceColor(p) === game.turn && i !== this.selected) {
       this.selected = i;
-      this.dests = rules.legalMovesFrom(this.game, i);
+      this.dests = rules.legalMovesFrom(game, i);
       sfx("select");
       return;
     }
@@ -361,6 +427,10 @@ export class TableScreen implements Screen {
   }
 
   private sendMove(from: number, to: number, promo: string | null): void {
+    if (this.conditionalPlan) {
+      this.planMove({ from: rules.algebraic(from), to: rules.algebraic(to), promo });
+      return;
+    }
     const sent = this.link.send({ type: "move", from: rules.algebraic(from), to: rules.algebraic(to), promo });
     if (!sent) { toast(T("Too fast — try again."), true); return; }
     if (this.shownHint) markSeen(this.shownHint);
@@ -370,10 +440,83 @@ export class TableScreen implements Screen {
     this.promo = null;
   }
 
+  private finishPlan(): void {
+    this.conditionalPlan = null;
+    this.selected = -1;
+    this.dests = [];
+    this.promo = null;
+  }
+
+  private planMove(move: PlannedMove): void {
+    const plan = this.conditionalPlan!;
+    if (!plan.expect) {
+      const result = rules.makeMove(plan.game, move, 0);
+      if (!result.ok || result.gameOver) {
+        this.finishPlan();
+        toast(T("That move ends the game. Choose a different condition."));
+        return;
+      }
+      plan.expect = move;
+      this.selected = -1;
+      this.dests = [];
+      this.promo = null;
+      ui.announce(T("Choose your reply on the preview board."));
+      return;
+    }
+    if (!this.link.send({ type: "save-conditional", ply: plan.ply, expect: plan.expect, reply: move })) {
+      toast(T("Too fast — try again."), true);
+      return;
+    }
+    this.awaitingConditional = true;
+    this.finishPlan();
+  }
+
   press(x: number, y: number): void {
     if (this.promo || this.confirm || this.over) return;
     this.focus = null;
-    this.clickSquare(squareAt(splitLayout().board, this.flipped(), x, y));
+    const sq = squareAt(splitLayout().board, this.flipped(), x, y);
+    if (sq < 0 || (!this.canMove() && !this.conditionalPlan)) {
+      this.dragState = null;
+      return;
+    }
+    const game = this.conditionalPlan?.game ?? this.game;
+    const p = game.board[sq]!;
+    const isMyPiece = p !== "." && rules.pieceColor(p) === game.turn;
+    const isTarget = this.selected >= 0 && this.dests.some((m) => m.to === sq);
+    if (isTarget) {
+      this.dragState = null;
+      this.clickSquare(sq);
+      return;
+    }
+    if (isMyPiece) {
+      if (sq !== this.selected) {
+        this.selected = sq;
+        this.dests = rules.legalMovesFrom(game, sq);
+        sfx("select");
+      }
+      this.dragState = { from: sq, piece: p, startX: x, startY: y, x, y, active: false };
+      return;
+    }
+    this.dragState = null;
+    this.clickSquare(sq);
+  }
+
+  drag(x: number, y: number): void {
+    const d = this.dragState;
+    if (!d) return;
+    d.x = x;
+    d.y = y;
+    if (!d.active && Math.hypot(x - d.startX, y - d.startY) >= 8 * frame().scale) d.active = true;
+  }
+
+  release(x: number, y: number): void {
+    const d = this.dragState;
+    this.dragState = null;
+    if (!d || !d.active) return;
+    const target = squareAt(splitLayout().board, this.flipped(), x, y);
+    if (target >= 0 && target !== d.from && this.dests.some((m) => m.to === target)) {
+      this.clickSquare(target);
+    }
   }
 
   action(name: string): void {
@@ -393,7 +536,7 @@ export class TableScreen implements Screen {
       case "select": if (this.focus != null) this.clickSquare(this.focus); else this.focus = at; break;
     }
     // A screen reader hears the square the keyboard is on (the board is drawn).
-    if (this.focus != null && name !== "select") ui.announce(spokenSquare(rules.algebraic(this.focus), this.game.board[this.focus]!));
+    if (this.focus != null && name !== "select") ui.announce(spokenSquare(rules.algebraic(this.focus), (this.conditionalPlan?.game ?? this.game).board[this.focus]!));
   }
 
   // -- Frame --------------------------------------------------------------------------
@@ -406,6 +549,7 @@ export class TableScreen implements Screen {
   }
 
   update(): void {
+    this.playStyledReply();
     // A dialog takes the keyboard from the board.
     if (this.promo || this.confirm || this.over) this.focus = null;
     if (this.focus != null) {
@@ -421,18 +565,30 @@ export class TableScreen implements Screen {
     if (!v) {
       draw.text(T("Connecting…"), layout.board.x, layout.board.y, __l10nDrawOptions({ size: 18 * scale, color: PALETTE.muted }));
     } else {
-      const last = v.moves.length ? v.moves[v.moves.length - 1]! : null;
+      const last = v.moves[v.moves.length - 1];
+      const expected = this.conditionalPlan?.expect;
+      const game = this.conditionalPlan?.game ?? this.game;
+      const dragVisual: DragVisual | null = this.dragState?.active ? {
+        from: this.dragState.from, piece: this.dragState.piece, x: this.dragState.x, y: this.dragState.y,
+        over: squareAt(layout.board, this.flipped(), this.dragState.x, this.dragState.y),
+      } : null;
       drawBoard(layout.board, {
-        board: v.board,
+        board: this.conditionalPlan ? game.board : v.board,
         flipped: this.flipped(),
         selected: this.selected,
         dests: this.dests.filter((m, i, all) => all.findIndex((n) => n.to === m.to) === i)
-          .map((m) => ({ to: m.to, cap: v.board[m.to] !== "." || !!m.isEp })),
-        last: last ? { from: rules.parseSquare(last.from), to: rules.parseSquare(last.to) } : null,
-        check: checkSquare(this.game),
+          .map((m) => ({ to: m.to, cap: !m.isCastle && (game.board[m.to] !== "." || !!m.isEp), castle: v.start960 != null && !!m.isCastle })),
+        last: expected ? { from: rules.parseSquare(expected.from), to: rules.parseSquare(expected.to) } : last ? moveSquares(last) : null,
+        check: checkSquare(game),
         focus: this.focus,
+        drag: dragVisual,
       }, scale);
       this.seats(layout.board, v, mine);
+      if (this.conditionalPlan) {
+        const step = expected ? T("Preview your reply") : T("Preview opponent’s move");
+        draw.text(step, layout.board.x + layout.board.width / 2, layout.board.y - 58 * scale,
+          __l10nDrawOptions({ align: "center", size: 13 * scale, color: PALETTE.brass }));
+      }
     }
 
     topBar(this.sessionId && mine && v ? v.ratings[mine] : null);
@@ -446,14 +602,17 @@ export class TableScreen implements Screen {
             if (ui.id("draw").button(T("Offer draw"), { disabled: v.drawOfferBy === mine })) this.confirm = "draw";
             if (ui.id("resign").style(__l10nStyle("danger")).button(T("Resign"))) this.confirm = "resign";
           }
-        }, { spacing: 8 });
+          if (ui.id("flip-board").button("⇅", { selected: this.manualFlip })) this.manualFlip = !this.manualFlip;
+        }, { spacing: 8, width: w, wrap: true });
         framedPanel("status", w, () => {
+          if (v?.start960 != null) note(T("Chess960 · Position {n}", { n: v.start960 }));
           if (v) this.clock(v, mine, w - 32);
           if (v) this.drawBanner(v, mine);
           this.hintLine(w - 32);
           if (!this.sessionId) note(T("Offline practice — no clock, no rating."));
           else if (v?.ai) note(T("No table talk with hal."));
         }, 8);
+        if (v && (this.canPlan() || this.conditionalPlan)) framedPanel("conditional-panel", w, () => this.conditionalPanel(v, w - 32), 8);
         framedPanel("scoresheet-panel", w, () => this.scoresheet(v, w - 32), 8);
         if (this.sessionId && v && !v.ai && this.conversationId) framedPanel("voice-panel", w, () => this.voicePanel(this.conversationId!), 8);
         if (this.sessionId && v && !v.ai && (v.status === "active" || this.messages.length)) framedPanel("chat-panel", w, () => this.chatPanel(w - 32), 8);
@@ -463,19 +622,74 @@ export class TableScreen implements Screen {
     this.dialogs(v);
   }
 
+  private conditionalPanel(v: View, inner: number): void {
+    const plan = this.conditionalPlan;
+    panelTitle(T("Conditional replies"));
+    if (plan) {
+      const step = plan.expect ? T("Choose your reply on the preview board.") : T("Choose the move you expect your opponent to play.");
+      ui.paragraph(step, inner, { size: 14 });
+      if (ui.id("cancel-conditional").button(T("Cancel"))) this.finishPlan();
+      return;
+    }
+    if (this.conditionalLines.length) ui.label(T("Conditional reply saved."), { tone: "accent", size: 14 });
+    if (ui.id("plan-reply").button(T("Plan a reply"), { disabled: this.awaitingConditional })) {
+      this.conditionalPlan = { game: replayMoves(v.moves, v.start960 ?? undefined).game, ply: v.moves.length, expect: null };
+      ui.announce(T("Choose the move you expect your opponent to play."));
+    }
+    const fmt = (move: PlannedMove) => `${move.from}–${move.to}${move.promo ? `=${move.promo.toUpperCase()}` : ""}`;
+    for (const [index, line] of this.conditionalLines.entries()) {
+      ui.row(`condition-${index}`, () => {
+        ui.label(T("If {expect}, play {reply}", { expect: fmt(line.expect), reply: fmt(line.reply) }), { size: 14 });
+        if (ui.id(`remove-condition-${index}`).button(T("Remove"))) {
+          this.link.send({ type: "clear-conditionals", ply: v.moves.length, expect: line.expect });
+        }
+      }, { spacing: 8 });
+    }
+  }
+
   private seats(board: { x: number; y: number; width: number; height: number }, v: View, mine: Color | null): void {
     const { scale } = frame();
-    const size = 17 * scale;
-    const oppColor: Color = mine === "white" ? "black" : "white";
-    const myColor: Color = mine ?? "white";
+    const size = 16.5 * scale;
+    const topColor: Color = this.flipped() ? "white" : "black";
+    const bottomColor: Color = this.flipped() ? "black" : "white";
     const meName = this.sessionId ? nameOf(this.me, T("You")) : (player()?.displayName ?? T("You"));
     const rated = !!this.sessionId;
-    const dot = this.oppOnline == null || v.ai === oppColor ? "" : this.oppOnline ? "● " : "○ ";
-    const opp = `${dot}${short(this.oppName(), 28)}${rated ? `  ${v.ratings[oppColor]}` : ""}  · ${colorName(oppColor)}`;
-    draw.text(opp, board.x, board.y - 36 * scale, __l10nDrawOptions({ size, color: PALETTE.ink }));
-    let you = `${short(meName, 28)}${rated ? `  ${v.ratings[myColor]}` : ""}  · ${colorName(myColor)}`;
-    if (v.status === "active" && v.turn === myColor && checkSquare(this.game) >= 0) you += `   ${T("Check")}`;
-    draw.text(you, board.x, board.y + board.height + 12 * scale, __l10nDrawOptions({ size, color: PALETTE.ink }));
+    const limit = v.clock ? Math.max(8, Math.min(18, Math.floor(board.width / scale / 20))) : Math.max(10, Math.min(20, Math.floor(board.width / scale / 18)));
+    const labelFor = (color: Color): string => {
+      const isMe = color === mine;
+      const dot = isMe || this.oppOnline == null || v.ai === color ? "" : this.oppOnline ? "● " : "○ ";
+      const name = isMe ? meName : this.seatName(color);
+      return `${dot}${short(name, limit)}${rated ? `  ${v.ratings[color]}` : ""}  · ${colorName(color)}`;
+    };
+    const boardStr = this.conditionalPlan ? this.conditionalPlan.game.board : v.board;
+    const drawRow = (color: Color, y: number): void => {
+      const label = labelFor(color);
+      draw.text(label, board.x, y, __l10nDrawOptions({ size, color: PALETTE.ink }));
+      const labelW = draw.measureText(label, __l10nDrawOptions({ size })).width;
+      const inChk = v.status === "active" && v.turn === color && checkSquare(this.game) >= 0;
+      let leftEdge = board.x + labelW + 10 * scale;
+      if (inChk) {
+        const chk = T("Check");
+        draw.text(chk, leftEdge, y, __l10nDrawOptions({ size: 14 * scale, weight: "700", color: PALETTE.danger }));
+        leftEdge += draw.measureText(chk, __l10nDrawOptions({ size: 14 * scale, weight: "700" })).width + 10 * scale;
+      }
+      let rightEdge = board.x + board.width;
+      if (v.clock) {
+        const now = platformNow();
+        const active = v.status === "active" && v.turn === color;
+        const left = active ? Math.max(0, v.deadline - now) : v.clock[color];
+        const ink = active ? left < 10_000 ? PALETTE.danger : PALETTE.brassHi : PALETTE.muted;
+        const txt = clockText(left);
+        const tw = draw.measureText(txt, __l10nDrawOptions({ size, weight: "700" })).width;
+        draw.roundRect(rightEdge - tw - 14 * scale, y - 3 * scale, tw + 14 * scale, size + 7 * scale, 4 * scale, active ? "#2e241b" : PALETTE.panel);
+        draw.strokeRoundRect(rightEdge - tw - 14 * scale, y - 3 * scale, tw + 14 * scale, size + 7 * scale, 4 * scale, active ? PALETTE.brass : PALETTE.line, scale);
+        draw.text(txt, rightEdge - 7 * scale, y, __l10nDrawOptions({ align: "end", size, color: ink, weight: "700" }));
+        rightEdge -= tw + 22 * scale;
+      }
+      drawCapturedBar(boardStr, color, rightEdge, y + 1 * scale, rightEdge - leftEdge, scale);
+    };
+    drawRow(topColor, board.y - 36 * scale);
+    drawRow(bottomColor, board.y + board.height + 12 * scale);
   }
 
   private clock(v: View, mine: Color | null, inner: number): void {
@@ -492,11 +706,15 @@ export class TableScreen implements Screen {
     const myTurn = v.turn === mine;
     ui.label(myTurn ? T("Your move") : T("{name} to move", { name: short(this.oppName()) }), { font: __l10nFont("serif"), size: 22, weight: "600", color: myTurn ? PALETTE.brass : PALETTE.ink });
     if (!this.sessionId) return; // offline practice has no clock
-    const left = Math.max(0, v.deadline - Date.now());
-    const urgent = left < HOUR_MS;
-    ui.label(T("{time} left", { time: fmtLeft(left) }), { size: 13, tone: urgent ? "danger" : "muted" });
-    ui.progress(left / DAY_MS, inner);
+    const control = v.control ?? "default";
+    const setting = controlSettings(control);
+    const left = Math.max(0, v.deadline - platformNow());
+    const urgent = left < (v.clock ? 10_000 : HOUR_MS);
+    ui.label(controlLabel(control), { size: 13, tone: "muted" });
+    ui.label(T("{time} left", { time: v.clock || left < 60_000 ? clockText(left) : fmtLeft(left) }), { size: 13, tone: urgent ? "danger" : "muted" });
+    ui.progress(Math.min(1, left / (setting.moveMs ?? setting.bankMs ?? DAY_MS)), inner);
     if (myTurn && urgent && !this.warned) { this.warned = true; sfx("clockWarning"); }
+    if (!myTurn || !urgent) this.warned = false;
   }
 
   private drawBanner(v: View, mine: Color | null): void {
@@ -592,15 +810,16 @@ export class TableScreen implements Screen {
   }
 
   private dialogs(v: View | null): void {
+    const dialogW = Math.min(390, frame().width / frame().scale - 56);
     if (this.promo) {
       const promo = this.promo;
-      const white = this.myColor() === "white";
+      const white = (this.conditionalPlan?.game.turn ?? this.myColor()) === "white";
       const open = ui.dialog("promotion", T("Promote to"), true, () => {
         ui.row("promo-choices", () => {
           for (const [p, label] of [["q", T("Queen")], ["r", T("Rook")], ["n", T("Knight")], ["b", T("Bishop")]] as const) {
             if (ui.id(`promo-${p}`).button(`${white ? p.toUpperCase() : p}  ${label}`)) this.sendMove(promo.from, promo.to, p);
           }
-        }, { spacing: 8 });
+        }, { spacing: 8, width: dialogW, wrap: true });
       });
       if (!open) this.promo = null;
     }
@@ -613,7 +832,7 @@ export class TableScreen implements Screen {
             this.confirm = null;
           }
           if (ui.id("confirm-no").button(T("Cancel"))) this.confirm = null;
-        }, { spacing: 8 });
+        }, { spacing: 8, width: dialogW, wrap: true });
       });
       if (!open) this.confirm = null;
     }
@@ -624,10 +843,18 @@ export class TableScreen implements Screen {
         if (over.rating) ui.label(over.rating, { tone: "accent" });
         if (over.rank) ui.label(over.rank, { tone: "muted" });
         ui.row("over-row", () => {
+          if (!this.sessionId && primaryButton("over-rematch", T("Play"))) {
+            nav.practice(false, v.start960 != null ? Math.floor(Math.random() * 960) : undefined, v.bot ?? undefined);
+          }
           if (this.sessionId && this.replaysEnabled && ui.id("over-replay").button(T("View replay"))) nav.replay(this.sessionId);
+          if (!this.sessionId && ui.id("over-practice-replay").button(T("View replay"))) {
+            const start = this.game.start960;
+            nav.replay({ white: this.seatName("white"), black: this.seatName("black"), moves: v.moves,
+              result: pgnResult(v.result?.kind), ...(start === undefined ? {} : { initial: rules.newGameState(start) }) });
+          }
           if (ui.id("over-club").button(T("Back to the club"))) nav.club();
           if (ui.id("over-board").button(T("Look at the board"))) this.over = null;
-        }, { spacing: 8 });
+        }, { spacing: 8, width: dialogW, wrap: true });
       });
       if (!open) this.over = null;
     }

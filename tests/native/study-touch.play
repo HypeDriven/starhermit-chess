@@ -1,0 +1,33 @@
+# viewport 390x844
+until 350 Take a seat
+frames 30
+touch =Studies
+until 150 New chapter
+touch =New chapter
+until 120 Chapter title
+frames 12
+touch =Chapter title
+type Open File
+frames 10
+touch =Create chapter
+until 150 0/0
+frames 14
+touch 217 418
+frames 12
+touch 217 327
+until 100 1/1
+expect e4
+touch =Draw arrows
+until 100 Pick two squares
+touch 217 327
+frames 10
+touch 217 283
+frames 14
+save study-arrow
+touch =Previous move
+until 100 0/1
+save study-first
+touch =Next move
+until 100 1/1
+expect e4
+expect Export chapter

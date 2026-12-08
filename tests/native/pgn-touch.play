@@ -1,0 +1,20 @@
+# viewport 390x844
+until 300 Take a seat
+frames 20
+touch =Open PGN
+until 100 Paste PGN
+frames 12
+touch =Paste PGN
+type 1.e4 e5 2.Nf3 Nc6 *
+frames 12
+touch =Open replay
+until 120 4 / 4
+expect Save PGN
+expect Copy PGN
+expect Nc6
+save pgn-imported
+touch =|◀
+until 120 0 / 4
+touch =▶
+until 120 1 / 4
+save pgn-replay-step

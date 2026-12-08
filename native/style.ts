@@ -35,6 +35,7 @@ const STYLES: { [key: string]: ui.Style } = {
     radius: 6,
     padding: { top: 8, bottom: 8, start: 16, end: 16 },
     hovered: { border: { color: PALETTE.brass } },
+    selected: { background: "#c8a35f2c", border: { color: PALETTE.brass }, text: { color: PALETTE.brassHi, weight: "600" } },
     pressed: { translate: { y: 1 } },
     disabled: { opacity: 0.45, border: { color: PALETTE.line } },
     focusRing: { color: PALETTE.brass, width: 2, offset: 2 },
@@ -55,6 +56,14 @@ const STYLES: { [key: string]: ui.Style } = {
   ".small": { padding: { top: 4, bottom: 4, start: 11, end: 11 }, text: { size: 13 } },
   ".big": { padding: { top: 12, bottom: 12, start: 44, end: 44 }, text: { size: 18, font: __l10nFont("serif"), letterSpacing: "0.04em" } },
   ".wide": { width: "fill", text: { align: "center" } },
+  ".mode": {
+    width: "fill",
+    background: PALETTE.panel2,
+    border: { width: 1, color: "#524130" },
+    padding: { top: 9, bottom: 9, start: 16, end: 16 },
+    text: { align: "center", color: PALETTE.ink, weight: "600" },
+    hovered: { background: "#32281f", border: { color: PALETTE.brass }, text: { color: PALETTE.brassHi } },
+  },
   // .panel
   ".framed": {
     background: PALETTE.panel,
@@ -90,7 +99,7 @@ const STYLES: { [key: string]: ui.Style } = {
   },
   ".pill-mine": { extends: ".pill", background: PALETTE.brass, border: { color: PALETTE.brass }, text: { color: BRASS_INK, weight: "600" } },
   // .auth-local-hint
-  ".hint": { text: { size: 13, color: PALETTE.faint, align: "center" }, width: "fill" },
+  ".hint": { text: { size: 13, color: PALETTE.muted, align: "center" }, width: "fill" },
   // .auth-divider
   ".divider": { text: { size: 11, letterSpacing: "0.12em", transform: "uppercase", color: PALETTE.faint, align: "center" }, width: "fill" },
   // .msg, .msg.mine
@@ -100,6 +109,12 @@ const STYLES: { [key: string]: ui.Style } = {
     radius: 10,
     padding: { top: 6, bottom: 6, start: 10, end: 10 },
   },
+  ".wdl-bar": { border: { width: 1, color: PALETTE.line }, radius: 3 },
+  ".wdl-white": { background: "#ece1cc" },
+  ".wdl-draw": { background: "#7d705c" },
+  ".wdl-black": { background: "#3a2b1e" },
+  ".wdl-win": { background: PALETTE.ok },
+  ".wdl-loss": { background: PALETTE.danger },
   ".msg-mine": { extends: ".msg", background: "#c8a35f24", border: { color: "#c8a35f66" } },
   // .chat-form input
   textField: {
@@ -121,9 +136,29 @@ export function primaryButton(id: string, label: string, options: { big?: boolea
   return ui.id(id).style(__l10nStyle("primary"), __l10nStyle(!!options.big && "big"), __l10nStyle(!!options.wide && "wide")).button(label, { disabled: !!options.disabled });
 }
 
+/** A full-width secondary mode button (walnut framed, brass hover). */
+export function modeButton(id: string, label: string, options: { disabled?: boolean } = {}): boolean {
+  return ui.id(id).style(__l10nStyle("mode")).button(label, { disabled: !!options.disabled });
+}
+
 /** A small secondary button (.btn-small). */
 export function smallButton(id: string, label: string): boolean {
   return ui.id(id).style(__l10nStyle("small")).button(label);
+}
+
+/** A compact horizontal three-segment bar (e.g. White/Draw/Black or Win/Draw/Loss). */
+export function wdlBar(id: string, a: number, b: number, c: number, width: number, classes: readonly [string, string, string]): void {
+  const total = a + b + c;
+  if (total <= 0 || width < 24) return;
+  const inner = Math.max(0, width - 2);
+  const wA = Math.round(inner * a / total);
+  const wB = Math.round(inner * b / total);
+  const wC = Math.max(0, inner - wA - wB);
+  ui.row(id, () => {
+    if (wA > 0) ui.column(`${id}-a`, () => {}, { width: wA, height: 7, style: classes[0] });
+    if (wB > 0) ui.column(`${id}-b`, () => {}, { width: wB, height: 7, style: classes[1] });
+    if (wC > 0) ui.column(`${id}-c`, () => {}, { width: wC, height: 7, style: classes[2] });
+  }, { spacing: 0, width, style: "wdl-bar" });
 }
 
 /** A card's name, as a button that is only its serif text. */
@@ -143,7 +178,7 @@ export function panelTitle(text: string): void {
 
 /** Muted small print (the browser client's .panel-note / .play-hint). */
 export function note(text: string): void {
-  ui.label(text, { size: 12.5, color: PALETTE.faint });
+  ui.label(text, { size: 12.5, color: PALETTE.muted });
 }
 
 /** A panel at `width` logical pixels with the room's 1-pixel line around it
@@ -216,8 +251,8 @@ export function topBar(elo: number | null): void {
   const h = TOP_BAR * scale;
   draw.line(0, y0 + h, width, y0 + h, PALETTE.line, scale);
   if (icon) draw.image(icon, x0, y0 + 16 * scale, 22 * scale, 22 * scale);
-  draw.text("STARHERMIT CHESS", x0 + 30 * scale, y0 + 20 * scale, __l10nDrawOptions({ size: 13 * scale, font: __l10nFont("serif"), color: PALETTE.muted, letterSpacing: 0.22 * 13 * scale }));
   const narrow = width / scale < 560;
+  draw.text(narrow ? "CHESS" : "STARHERMIT CHESS", x0 + 30 * scale, y0 + 20 * scale, __l10nDrawOptions({ size: 13 * scale, font: __l10nFont("serif"), color: PALETTE.muted, letterSpacing: 0.22 * 13 * scale }));
   const right = { x: width / 2, y: y0 + 11 * scale, width: width / 2 - safeArea.right - 22 * scale, height: 34 * scale };
   ui.area(right, () => {
     ui.row("top-right", () => {

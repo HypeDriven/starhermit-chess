@@ -1,0 +1,33 @@
+# viewport 390x844
+until 300 Take a seat
+frames 20
+touch =Open PGN
+until 100 Paste PGN
+frames 12
+touch =Paste PGN
+type 1.f3 e5 2.g4 Qh4# 0-1
+frames 12
+touch =Open replay
+until 120 4 / 4
+touch =Review game
+until 250 white accuracy:
+expect black accuracy:
+touch =◀
+until 90 3 / 4
+expect Blunder
+expect Stronger move:
+touch =Retry this move
+until 90 Play a stronger move on the board.
+expect 2 / 4
+save review-retry
+touch 307 418
+frames 10
+touch 307 327
+until 120 That move still gives up an advantage.
+expect Preview opponent’s move · Qh4#
+save review-reply
+touch 83 462
+frames 10
+touch 128 372
+until 120 You found a stronger move.
+save review-improved

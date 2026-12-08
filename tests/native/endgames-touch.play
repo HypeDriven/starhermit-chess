@@ -1,0 +1,52 @@
+# viewport 390x844
+until 300 Take a seat
+frames 18
+touch =Puzzles
+until 120 Endgame drills
+frames 18
+touch =Endgame drills
+until 120 Avoid stalemate
+frames 18
+touch =Avoid stalemate
+until 120 Choose a promotion
+touch 128 193
+touch 128 148
+until 120 Promote to
+frames 18
+touch =Queen
+until 120 Tablebase result: Draw
+expect Stalemate
+save queen-stalemate
+frames 18
+touch =Retry drill
+until 120 Choose a promotion
+touch 128 193
+touch 128 148
+until 120 Promote to
+frames 18
+touch =Rook
+until 120 Tablebase result: Win
+expect Win preserved.
+save rook-keeps-win
+frames 18
+touch =Continue against tablebase
+until 120 Box the king in
+save forced-defense
+frames 18
+touch =Drills
+until 120 Hold the opposition
+frames 18
+touch =Hold the opposition
+until 120 Find a move that holds the draw
+touch 173 417
+touch 173 462
+until 120 Tablebase result: Loss
+save defense-loses
+frames 18
+touch =Retry drill
+until 120 Find a move that holds the draw
+touch 173 417
+touch 217 417
+until 120 Tablebase result: Draw
+expect Draw held.
+save defense-holds

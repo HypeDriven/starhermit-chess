@@ -1,0 +1,12 @@
+# viewport 390x844@1
+until 600 Take a seat
+touch =Chess events
+until 240 =Swiss
+touch =Play with club bots
+until 360 Round 1 of 3
+until 90 Your move
+quick-touch 217 417
+frames 10
+quick-touch 217 327
+until 120 Last move: e4
+save swiss-board

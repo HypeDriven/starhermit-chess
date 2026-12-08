@@ -1,0 +1,50 @@
+# viewport 390x844
+until 300 Take a seat
+frames 30
+touch =Opening explorer
+until 160 93 historic world championship games
+until 160 Starting position
+touch =d4
+until 160 Queen's Pawn Game
+expect White
+save explorer-d4
+touch =Previous move
+until 160 Starting position
+touch =Insights
+until 160 Finish a game to see results
+touch =← Club
+until 160 Take a seat
+touch =Play
+until 600 Your move
+key Enter 2
+key KeyZ 2
+key ArrowUp 2
+key KeyZ 2
+key Enter 2
+key KeyZ 2
+key ArrowUp 2
+key KeyZ 2
+key ArrowUp 2
+key KeyZ 2
+key Enter 2
+until 300 1.
+until 300 Your move
+touch =Resign
+until 120 Resign this game?
+key Enter 2
+until 200 You lost
+touch =Back to the club
+until 160 Take a seat
+touch =Insights
+until 160 1 finished game
+expect Won 0 · Drawn 0 · Lost 1
+expect By opening
+expect By color
+expect By time control
+save one-practice-insight
+touch =Opening explorer
+until 160 Starting position
+touch =My games
+until 160 Your finished online and practice games.
+expect 1 played · 100%
+save personal-opening

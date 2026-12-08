@@ -2,6 +2,8 @@
 # rules: dot-names, node_modules/, package.json, tsconfig.json, …).
 tests/
 tools/
+todo.md
+out/
 
 # Monolith locale tables. The game loads assets/l10n/<kind>/<locale>.json.
 assets/localization/common.json

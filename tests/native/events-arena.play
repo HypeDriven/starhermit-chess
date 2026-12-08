@@ -1,0 +1,18 @@
+# viewport 390x844@1
+until 600 Take a seat
+touch =Chess events
+until 240 =Arena
+touch =Arena
+touch =Play with club bots
+until 360 =Resign board
+touch =Resign board
+until 180 Resign this game?
+touch =Resign
+until 180 View replay
+touch =View replay
+until 180 Save PGN
+touch =Back to event
+until 180 Queue for next board
+touch =Queue for next board
+until 180 Board 3:
+save arena-requeue

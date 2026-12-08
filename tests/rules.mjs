@@ -114,6 +114,91 @@ check('castling, en passant and promotion are playable and scored', () => {
   eq(pres.san, 'b8=Q+', 'promotion SAN');
 });
 
+check('Chess960 seeds generate all 960 mirrored positions with legal back ranks', () => {
+  const ranks = new Set();
+  for (let index = 0; index < 960; index++) {
+    const g = R.newGameState(index);
+    const white = g.board.slice(0, 8);
+    const rook1 = white.indexOf('R'), rook2 = white.lastIndexOf('R');
+    const king = white.indexOf('K');
+    eq([...white].sort().join(''), 'BBKNNQRR', `pieces at ${index}`);
+    eq(g.board.slice(56), white.toLowerCase(), `mirrored rank at ${index}`);
+    ok(rook1 < king && king < rook2, `king between rooks at ${index}`);
+    ok((white.indexOf('B') + white.lastIndexOf('B')) % 2 === 1, `opposite-color bishops at ${index}`);
+    eq(g.castlingRooks.q, rook1 + 56, 'Black queen-side rook');
+    eq(g.castlingRooks.K, rook2, 'White king-side rook');
+    ranks.add(white);
+  }
+  eq(ranks.size, 960, 'distinct openings');
+  eq(R.newGameState(518).board, R.START_BOARD, 'orthodox setup number');
+  for (const invalid of [-1, 960, 1.1, '0', null, NaN]) eq(R.newGameState(invalid).variant, undefined, `invalid ${invalid}`);
+});
+
+function castle960(map, turn, right, square) {
+  const g = stateFrom(map, turn);
+  g.variant = 'chess960';
+  g.castling[right] = true;
+  g.castlingRooks = { K: -1, Q: -1, k: -1, q: -1, [right]: idx(square) };
+  return g;
+}
+
+check('Chess960 castles by both pieces, transposition, king only, or rook only', () => {
+  for (const [king, rook] of [['e1', 'h1'], ['f1', 'g1'], ['e1', 'f1'], ['g1', 'h1']]) {
+    const g = castle960({ [king]: 'K', [rook]: 'R', a8: 'k' }, 'white', 'K', rook);
+    const castle = R.legalMovesFrom(g, idx(king)).find(move => move.isCastle);
+    eq(castle?.to, idx(rook), `protocol targets the rook in ${king}/${rook}`);
+    eq(castle.castleKingTo, idx('g1'), 'king always lands on g1');
+    eq(R.makeMove(g, { from: king, to: rook }, 100).san, 'O-O', `castle ${king}/${rook}`);
+    eq(g.board.slice(0, 8), '.....RK.', 'two pieces end on f1/g1');
+    eq(g.halfmoveClock, 1, 'own rook is not captured');
+    eq(g.castling.K, false, 'cannot castle again');
+    eq(g.moves[0].to, rook, 'log keeps the unambiguous rook target');
+  }
+  const black = castle960({ h1: 'K', d8: 'k', c8: 'r' }, 'black', 'q', 'c8');
+  eq(R.makeMove(black, { from: 'd8', to: 'c8' }, 100).san, 'O-O-O', 'Black transposition');
+  eq(black.board.slice(56), '..kr....', 'black queen-side board');
+});
+
+check('Chess960 protects king transit and destination and tracks designated rook rights', () => {
+  const noCastle = (g, from, to) => eq(R.makeMove(g, { from, to }, 100).ok, false, 'castle was illegal');
+  noCastle(castle960({ e1: 'K', h1: 'R', a8: 'k', e8: 'r' }, 'white', 'K', 'h1'), 'e1', 'h1');
+  noCastle(castle960({ e1: 'K', h1: 'R', a8: 'k', f8: 'r' }, 'white', 'K', 'h1'), 'e1', 'h1');
+  noCastle(castle960({ e1: 'K', h1: 'R', f1: 'N', a8: 'k' }, 'white', 'K', 'h1'), 'e1', 'h1');
+  noCastle(castle960({ e1: 'K', b1: 'R', a1: 'r', h8: 'k' }, 'white', 'Q', 'b1'), 'e1', 'b1');
+  const adjacent = castle960({ f1: 'K', h1: 'R', a8: 'k' }, 'white', 'K', 'h1');
+  const step = R.makeMove(adjacent, { from: 'f1', to: 'g1' }, 100);
+  eq(step.san, 'Kg1', 'an ordinary adjacent king move stays distinct');
+  eq(adjacent.board[idx('h1')], 'R', 'the rook is still in place');
+  const moved = castle960({ e1: 'K', f1: 'R', e8: 'k', a8: 'r' }, 'white', 'K', 'f1');
+  play(moved, ['f1f2', 'e8e7', 'f2f1']);
+  eq(moved.castling.K, false, 'moving the designated rook clears the right');
+  const captured = castle960({ e1: 'K', g1: 'R', e8: 'k', g8: 'r' }, 'black', 'K', 'g1');
+  eq(R.makeMove(captured, { from: 'g8', to: 'g1' }, 100).ok, true, 'the rook was captured');
+  eq(captured.castling.K, false, 'capturing a designated rook clears the right');
+});
+
+check('Chess960 queue shares one host seed and offline practice keeps that seed on resume', () => {
+  const humanPlayers = [{ id: 'a' }, { id: 'b' }];
+  const ctx = { now: 1, random: 0.123, sessionId: 'match', players: humanPlayers, playerStates: {}, sessionState: null };
+  const standard = GAME.createSession(ctx);
+  const hosted = GAME.createSession({ ...ctx, matchmaking: { queue: 'chess960' } });
+  eq(standard.sessionState.game.board, R.START_BOARD, 'ordinary game is unchanged');
+  eq(hosted.sessionState.game.start960, 236, 'host-owned shared opening');
+  eq(hosted.broadcast[0].data.start960, 236, 'clients receive the same opening');
+  eq(hosted.broadcast[0].data.board, R.newGameState(236).board, 'board for both clients');
+
+  const practiceCtx = { ...ctx, sessionId: 'practice', players: [{ id: 'a' }, { id: 'bot', ai: true }] };
+  const offline = GAME.createSession({ ...practiceCtx, sessionState: { start960: 37 } });
+  const turn = GAME.onPlayerMessage({ ...practiceCtx, sessionState: offline.sessionState, message: { from: 'a', data: { type: 'move', from: 'e2', to: 'e4' } } });
+  ok(turn.ok, 'practice mover and bot both play');
+  const resumed = GAME.createSession({ ...practiceCtx, random: 0.8, sessionState: { resumePractice: {
+    humanWhite: true, start960: 37, moves: turn.sessionState.game.moves,
+  } } });
+  ok(resumed.ok, 'resumed');
+  eq(resumed.sessionState.game.start960, 37, 'original opening is kept');
+  eq(resumed.sessionState.game.board, turn.sessionState.game.board, 'same board after resume');
+});
+
 // ---------------------------------------------------------------- SAN
 check('SAN disambiguates by file, by rank, and by both', () => {
   // two knights on different files reaching d2 -> file

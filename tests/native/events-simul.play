@@ -1,0 +1,25 @@
+# viewport 390x844@1
+until 600 Take a seat
+touch =Chess events
+until 240 =Simul
+touch =Simul
+touch =Play with club bots
+until 360 Board 1: Juniper
+touch =Event boards
+until 180 Board 2: Marlowe
+touch =Board 2: Marlowe
+until 120 Your move
+quick-touch 173 417
+frames 10
+quick-touch 173 327
+until 120 Last move: d4
+save simul-board-two
+touch =Event boards
+until 180 Board 1: Juniper
+touch =Board 1: Juniper
+until 120 Your move
+quick-touch 217 417
+frames 10
+quick-touch 217 327
+until 120 Last move: e4
+save simul-board-one

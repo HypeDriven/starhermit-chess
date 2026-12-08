@@ -1,0 +1,11 @@
+# viewport 390x844@1
+until 350 Take a seat
+frames 25
+touch =Chess960
+until 350 Chess960 · Position
+until 350 Your move
+touch ← Club
+until 180 Resume practice
+touch =Resume practice
+until 350 Chess960 · Position
+until 350 Your move
