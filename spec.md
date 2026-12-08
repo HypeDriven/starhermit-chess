@@ -15,7 +15,7 @@ needs no sign-in at all.
 | Genre | Two-player abstract strategy, with live and correspondence chess |
 | Players | 2 per game (human vs human, or human vs the server AI **hal**); up to 20 concurrent games per player |
 | Session length | Offline practice: 5–15 minutes. Online: live clocks from 1 to 30 minutes per side or Daily games with 12, 24, or 72 hours per move |
-| Platforms | A StarHermit engine script game (engine 1.8.0). The same package runs in browsers on the engine's web runtime (`index.html`, the loader `starhermit package --web` writes; at `<uid>.starhermit.com` and from the web dashboard) and natively in the StarHermit Windows client. Which runtime plays it follows where the player launched it |
+| Platforms | A StarHermit engine script game (engine 1.59.0). The same package runs in browsers on the engine's web runtime (`index.html`, the loader `starhermit package --web` writes; at `<uid>.starhermit.com` and from the web dashboard) and natively in the StarHermit Windows client. Which runtime plays it follows where the player launched it |
 | Rendering | Engine immediate-mode widgets (`starhermit:ui`) and 2D overlay drawing (`starhermit:draw`); pieces are vector paths rasterized once per size (`starhermit:canvas`) |
 | Build | None to run: the engine loads the TypeScript in `native/` directly. Publishing regenerates the web loader and file index (`npm run package`, §13) |
 
@@ -431,7 +431,7 @@ engine leaves development files out of the package (dot-names, `node_modules/`, 
 the index. Run it after every change and commit both files; `npm run test:native` fails while the
 index is stale or `starhermit check` warns (for example of a browser-only built-in). Publishing is pushing to GitHub and pinning the commit
 in the game's Manage menu: browsers then load the loader at `<uid>.starhermit.com`, which pulls engine
-1.8.0 from wiki.starhermit.com and runs the TypeScript in a worker; the Windows client installs the
+1.59.0 from wiki.starhermit.com and runs the TypeScript in a worker; the Windows client installs the
 same files and plays them natively. The platform admits at most 9,998 paths and 50 MiB (the package
 is about 1.2 MB).
 
@@ -513,12 +513,12 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.58.0
+## Engine 1.59.0
 
-Chess uses host API minor 58. Options offers the engine's Auto and Custom graphics modes, and browser play supports WebGPU and WebGL 2. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Chess uses host API minor 59. Options offers the engine's Auto and Custom graphics modes, and browser play supports WebGPU and WebGL 2. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 Browser rendering uses the engine's asynchronous pipeline creation so newly encountered materials do not stall the page. Native play retains the engine's synchronous pipeline behavior.
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-Slow devices get the engine's resolution and quality budget at the lowest graphics levels. Full-game review uses a script worker to evaluate each logged position while the board remains interactive. Host API minor 58 runs that worker on its own thread in supported browsers, as in native play. Review uses the bundled referee for legal moves, search, and notation.
+Slow devices get the engine's resolution and quality budget at the lowest graphics levels. Full-game review uses a script worker to evaluate each logged position while the board remains interactive. Host API minor 59 runs that worker on its own thread in supported browsers, as in native play. Review uses the bundled referee for legal moves, search, and notation.

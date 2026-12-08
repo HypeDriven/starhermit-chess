@@ -41,8 +41,8 @@ try {
   page.setDefaultTimeout(25000);
   if (process.env.STARHERMIT_WEB_MIRROR) {
     const root = resolve(process.env.STARHERMIT_WEB_MIRROR);
-    await page.context().route('https://engine.starhermit.com/engine/1.58.0/**', async route => {
-      const path = resolve(root, new URL(route.request().url()).pathname.slice('/engine/1.58.0/'.length));
+    await page.context().route('https://engine.starhermit.com/engine/1.59.0/**', async route => {
+      const path = resolve(root, new URL(route.request().url()).pathname.slice('/engine/1.59.0/'.length));
       assert.ok(path.startsWith(root + '/'));
       await route.fulfill({
         path,
